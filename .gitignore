@@ -40,3 +40,4 @@ PROGRESS_LAPORAN_BLADE.md
 PROGRESS_REVIEWER.md
 auto-remove-reviewer.js
 auto-fill-reviewer.js
+tests/Scripts/auto-fill-buanindo.js

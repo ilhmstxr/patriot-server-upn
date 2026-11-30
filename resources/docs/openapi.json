@@ -1,0 +1,1191 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PatriotMetric Backend API",
+    "version": "1.0.0",
+    "description": "Dokumentasi resmi REST API backend **PatriotMetric (UPN)**. Mencakup alur autentikasi Laravel Sanctum, verifikasi email & berkas institusi, profil & baseline peserta, pengisian rubrik penugasan, penilaian reviewer berbasis antrean, serta endpoint internal ekspor admin.",
+    "contact": {
+      "name": "Tim Pengembang PatriotMetric"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8000",
+      "description": "Local Development Server"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Auth & Akun",
+      "description": "Registrasi institusi, login Sanctum, verifikasi email, reset password, dan pengelolaan akun."
+    },
+    {
+      "name": "Verifikasi Institusi",
+      "description": "Unggah berkas sementara, unggah logo, dan pengajuan verifikasi data institusi."
+    },
+    {
+      "name": "Profil & Baseline",
+      "description": "Pengelolaan profil peserta dan data baseline institusi."
+    },
+    {
+      "name": "Penugasan Peserta",
+      "description": "Pengambilan rubrik pertanyaan, simpan jawaban/draft, progres pengisian, finalisasi, dan hasil penilaian."
+    },
+    {
+      "name": "Penugasan Reviewer",
+      "description": "Daftar tugas reviewer, detail penugasan peserta, penyimpanan skor asinkron (queue), polling status simpan, dan finalisasi review."
+    },
+    {
+      "name": "Admin Internal (Web Session)",
+      "description": "Endpoint internal panel admin berbasis session web (role ADMIN) untuk detail penugasan dan ekspor bertahap (chunked export)."
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Sanctum Token",
+        "description": "Masukkan token Sanctum yang diperoleh dari endpoint `/api/auth/login` atau `/api/auth/register` pada header `Authorization: Bearer <token>`."
+      },
+      "sessionAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "laravel_session",
+        "description": "Cookie sesi web Laravel (khusus pengguna ADMIN yang login melalui web/Filament)."
+      }
+    },
+    "schemas": {
+      "SuccessResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Operation successful" },
+          "data": { "nullable": true }
+        },
+        "required": ["success", "message", "data"]
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "message": { "type": "string", "example": "Terjadi kesalahan." },
+          "errors": { "nullable": true, "example": null }
+        },
+        "required": ["success", "message", "errors"]
+      },
+      "ValidationErrorResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "message": { "type": "string", "example": "Validasi gagal." },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "example": {
+              "email": ["Email harus menggunakan domain institusi resmi (.ac.id)."]
+            }
+          }
+        }
+      },
+      "UserSummary": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer", "example": 12 },
+          "email": { "type": "string", "format": "email", "example": "pic@upnjatim.ac.id" },
+          "role": { "type": "string", "enum": ["PESERTA", "REVIEWER", "ADMIN"], "example": "PESERTA" },
+          "status": { "type": "string", "enum": ["UNVERIFIED", "ACTIVE"], "example": "ACTIVE" },
+          "nama_lengkap": { "type": "string", "nullable": true, "example": null },
+          "nama_institusi": { "type": "string", "nullable": true, "example": "Universitas Pembangunan Nasional Veteran Jawa Timur" }
+        }
+      },
+      "JawabanItemInput": {
+        "type": "object",
+        "required": ["pertanyaan_id"],
+        "properties": {
+          "pertanyaan_id": { "type": "integer", "example": 1 },
+          "jawaban_id": { "type": "integer", "nullable": true, "example": 3 },
+          "jawaban_teks": { "type": "string", "nullable": true, "example": "150" },
+          "tautan_bukti": { "type": "string", "format": "uri", "nullable": true, "example": "https://drive.google.com/drive/folders/abc123" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/auth/register": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Registrasi akun institusi peserta",
+        "description": "Mendaftarkan akun peserta baru (1 institusi 1 akun, email wajib domain `.ac.id`) dan mengembalikan token Sanctum untuk akses halaman cek email.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["nama_pt", "jenis_pt", "nama_pic", "no_hp_pic", "jabatan_pic", "email", "password", "password_confirmation"],
+                "properties": {
+                  "nama_pt": { "type": "string", "maxLength": 255, "example": "Universitas Pembangunan Nasional Veteran Jawa Timur" },
+                  "jenis_pt": { "type": "string", "maxLength": 100, "example": "PTN" },
+                  "nama_pic": { "type": "string", "maxLength": 255, "example": "Budi Santoso" },
+                  "no_hp_pic": { "type": "string", "maxLength": 20, "example": "081234567890" },
+                  "jabatan_pic": { "type": "string", "maxLength": 100, "example": "Ketua LPPM" },
+                  "email": { "type": "string", "format": "email", "pattern": "@[a-z0-9.-]+\\.ac\\.id$", "example": "pic@upnjatim.ac.id" },
+                  "password": { "type": "string", "minLength": 8, "example": "Rahasia123!" },
+                  "password_confirmation": { "type": "string", "minLength": 8, "example": "Rahasia123!" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registrasi berhasil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Registrasi berhasil. Silakan verifikasi email Anda.",
+                  "data": {
+                    "user": { "id": 12, "email": "pic@upnjatim.ac.id", "role": "PESERTA", "status": "UNVERIFIED" },
+                    "token": "1|laravel_sanctum_token_example",
+                    "user_status": "UNVERIFIED",
+                    "penugasan_status": "UNVERIFIED",
+                    "redirect_to": "/cek-email"
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Pendaftaran dikunci atau sudah ditutup", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+          "404": { "description": "Pendaftaran belum dibuka untuk periode saat ini", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+          "422": { "description": "Validasi gagal / nama institusi atau domain email sudah terdaftar", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Login pengguna (Peserta / Reviewer)",
+        "description": "Mengautentikasi pengguna dan menerbitkan Bearer token Sanctum. Peserta menerapkan kebijakan single-session (token lama dihapus); Reviewer dapat login di multi-perangkat.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password"],
+                "properties": {
+                  "email": { "type": "string", "format": "email", "example": "pic@upnjatim.ac.id" },
+                  "password": { "type": "string", "example": "Rahasia123!" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Login berhasil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Login berhasil.",
+                  "data": {
+                    "user": {
+                      "id": 12,
+                      "email": "pic@upnjatim.ac.id",
+                      "role": "PESERTA",
+                      "status": "ACTIVE",
+                      "nama_institusi": "UPN Veteran Jawa Timur"
+                    },
+                    "token": "2|laravel_sanctum_token_example",
+                    "token_expires_at": "2026-12-01T02:50:00+00:00",
+                    "redirect_to": "/dashboard",
+                    "user_status": "ACTIVE",
+                    "penugasan_status": "ACTIVE"
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Email atau password salah", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/auth/check-institusi": {
+      "get": {
+        "tags": ["Auth & Akun"],
+        "summary": "Cek ketersediaan nama institusi dan domain email",
+        "description": "Endpoint publik untuk memvalidasi apakah nama institusi atau domain `.ac.id` sudah pernah terdaftar sebelum submit form registrasi.",
+        "parameters": [
+          { "name": "nama", "in": "query", "required": false, "schema": { "type": "string" }, "example": "UPN Veteran Jawa Timur" },
+          { "name": "email", "in": "query", "required": false, "schema": { "type": "string", "format": "email" }, "example": "pic@upnjatim.ac.id" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hasil pengecekan",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "OK",
+                  "data": {
+                    "exists": false,
+                    "message": "Tersedia."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/verify-email/{token}": {
+      "get": {
+        "tags": ["Auth & Akun"],
+        "summary": "Verifikasi email via token tautan",
+        "description": "Memvalidasi token verifikasi email, mengaktifkan status user menjadi `ACTIVE`, lalu mengarahkan browser ke `/masuk?verified=1` atau `/verifikasi-gagal?reason=expired|invalid`.",
+        "parameters": [
+          { "name": "token", "in": "path", "required": true, "schema": { "type": "string" }, "example": "a1b2c3d4e5f6..." }
+        ],
+        "responses": {
+          "302": { "description": "Redirect ke halaman hasil verifikasi frontend" }
+        }
+      }
+    },
+    "/api/auth/forgot-password": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Kirim tautan reset password",
+        "description": "Mengirim email reset password ke email terdaftar (dibatasi 1 permintaan per 60 detik per email).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email"],
+                "properties": {
+                  "email": { "type": "string", "format": "email", "example": "pic@upnjatim.ac.id" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Link reset password dikirim", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "422": { "description": "Email tidak terdaftar / validasi gagal", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+          "429": { "description": "Terlalu banyak permintaan (tunggu 60 detik)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/auth/reset-password": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Reset password dengan token",
+        "description": "Mengubah password menggunakan token reset yang berlaku 60 menit dan mencabut seluruh token Sanctum lama.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["token", "email", "password", "password_confirmation"],
+                "properties": {
+                  "token": { "type": "string", "example": "plain_64_char_reset_token" },
+                  "email": { "type": "string", "format": "email", "example": "pic@upnjatim.ac.id" },
+                  "password": { "type": "string", "minLength": 8, "maxLength": 128, "example": "PasswordBaru123!" },
+                  "password_confirmation": { "type": "string", "minLength": 8, "maxLength": 128, "example": "PasswordBaru123!" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Password berhasil direset",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Password berhasil direset. Silakan login dengan password baru Anda.",
+                  "data": { "redirect_to": "/masuk" }
+                }
+              }
+            }
+          },
+          "422": { "description": "Token tidak valid / kedaluwarsa / validasi gagal", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Logout pengguna",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Logout berhasil", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "401": { "description": "Unauthenticated" }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "tags": ["Auth & Akun"],
+        "summary": "Ambil profil akun & penugasan aktif",
+        "description": "Mengembalikan informasi user login, detail penugasan pada `active_period` (otomatis membuat/menyalin penugasan periode baru jika peserta periode sebelumnya login), serta flag permission edit CMS.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Data user berhasil diambil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Data user berhasil diambil.",
+                  "data": {
+                    "user": {
+                      "id": 12,
+                      "email": "pic@upnjatim.ac.id",
+                      "role": "PESERTA",
+                      "status": "ACTIVE",
+                      "nama_lengkap": null,
+                      "nama_institusi": "UPN Veteran Jawa Timur"
+                    },
+                    "penugasan": {
+                      "id": 45,
+                      "status": "ACTIVE",
+                      "tahun_periode": "2026",
+                      "nama_pic": "Budi Santoso",
+                      "jabatan_pic": "Ketua LPPM",
+                      "no_hp_pic": "081234567890",
+                      "email_pic": "pic@upnjatim.ac.id"
+                    },
+                    "is_edit_enabled": true,
+                    "is_peserta_profile_edit_enabled": true,
+                    "active_period": "2026"
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Unauthenticated" },
+          "404": { "description": "User tidak ditemukan" }
+        }
+      }
+    },
+    "/api/auth/profile": {
+      "put": {
+        "tags": ["Auth & Akun"],
+        "summary": "Perbarui profil PIC, identitas institusi, dan demografi agama",
+        "description": "Memperbarui data PIC, identitas (visi, misi, jumlah civitas/ormawa), dan demografi agama pada penugasan aktif. Memerlukan setting CMS `is_peserta_profile_edit_enabled = true`.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["nama_pic", "no_hp_pic"],
+                "properties": {
+                  "nama_pic": { "type": "string", "maxLength": 255, "example": "Budi Santoso" },
+                  "jabatan_pic": { "type": "string", "maxLength": 100, "nullable": true, "example": "Ketua LPPM" },
+                  "no_hp_pic": { "type": "string", "maxLength": 20, "example": "081234567890" },
+                  "email": { "type": "string", "format": "email", "nullable": true, "example": "pic@upnjatim.ac.id" },
+                  "visi": { "type": "string", "nullable": true },
+                  "misi": { "type": "string", "nullable": true },
+                  "jml_fakultas": { "type": "integer", "minimum": 0, "nullable": true },
+                  "jml_prodi": { "type": "integer", "minimum": 0, "nullable": true },
+                  "jml_dosen": { "type": "integer", "minimum": 0, "nullable": true },
+                  "jml_tendik": { "type": "integer", "minimum": 0, "nullable": true },
+                  "jml_mahasiswa": { "type": "integer", "minimum": 0, "nullable": true },
+                  "jml_ormawa": { "type": "integer", "minimum": 0, "nullable": true },
+                  "jml_ukm": { "type": "integer", "minimum": 0, "nullable": true },
+                  "agamas": {
+                    "type": "object",
+                    "additionalProperties": { "type": "integer", "minimum": 0 },
+                    "example": { "islam": 12000, "kristen": 1500, "katolik": 800, "hindu": 200, "buddha": 150, "konghucu": 25 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Profil berhasil diperbarui", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "403": { "description": "Fitur edit profil dinonaktifkan admin" },
+          "404": { "description": "Data Penugasan tidak ditemukan" }
+        }
+      }
+    },
+    "/api/auth/change-password": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Ubah kata sandi pengguna aktif",
+        "description": "Mengubah kata sandi pengguna yang sedang login dan mencabut seluruh token Sanctum lainnya kecuali token aktif saat ini.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["current_password", "new_password", "new_password_confirmation"],
+                "properties": {
+                  "current_password": { "type": "string", "example": "Rahasia123!" },
+                  "new_password": { "type": "string", "minLength": 8, "example": "RahasiaBaru456!" },
+                  "new_password_confirmation": { "type": "string", "minLength": 8, "example": "RahasiaBaru456!" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Kata sandi berhasil diperbarui", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "401": { "description": "Unauthorized" },
+          "422": { "description": "Kata sandi lama tidak sesuai atau validasi gagal" }
+        }
+      }
+    },
+    "/api/auth/resend-verification": {
+      "post": {
+        "tags": ["Auth & Akun"],
+        "summary": "Kirim ulang email verifikasi",
+        "description": "Mengirim ulang tautan verifikasi email ke pengguna yang sedang login. Dibatasi `throttle:3,5` (maksimal 3 permintaan per 5 menit).",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Email verifikasi berhasil dikirim ulang", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "429": { "description": "Melebihi batas rate limit (3 request / 5 menit)" }
+        }
+      }
+    },
+    "/api/auth/verification/upload-temp": {
+      "post": {
+        "tags": ["Verifikasi Institusi"],
+        "summary": "Unggah berkas sementara (temp)",
+        "description": "Mengunggah satu berkas PDF (maks 5MB) atau logo JPG/JPEG/PNG (maks 5MB) ke direktori sementara `storage/app/public/temp/{userId}` sebelum submit verifikasi final.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["field", "file"],
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "enum": ["surat_pernyataan", "sk_pendirian", "profil_pt", "logo_url", "struktur_organisasi"]
+                  },
+                  "file": { "type": "string", "format": "binary" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berkas berhasil diunggah sementara",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Berkas berhasil diunggah sementara.",
+                  "data": {
+                    "field": "surat_pernyataan",
+                    "temp_path": "temp/12/1732960000_surat-pernyataan.pdf",
+                    "file_url": "/storage/temp/12/1732960000_surat-pernyataan.pdf",
+                    "original_name": "surat-pernyataan.pdf",
+                    "file_size": 245120
+                  }
+                }
+              }
+            }
+          },
+          "422": { "description": "Validasi berkas gagal", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ValidationErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/auth/verification/upload-logo": {
+      "post": {
+        "tags": ["Verifikasi Institusi"],
+        "summary": "Unggah & konversi logo institusi ke WebP",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["logo_url"],
+                "properties": {
+                  "logo_url": { "type": "string", "format": "binary" },
+                  "nama_pt": { "type": "string", "example": "UPN Veteran Jawa Timur" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Logo berhasil diupload dan dikonversi",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Logo berhasil diupload dan dikonversi",
+                  "data": { "logo_url": "/storage/verifikasi/upn-veteran-jawa-timur-2026/logo.webp" }
+                }
+              }
+            }
+          },
+          "422": { "description": "Validasi gagal" }
+        }
+      }
+    },
+    "/api/auth/verification": {
+      "post": {
+        "tags": ["Verifikasi Institusi"],
+        "summary": "Submit formulir verifikasi & pemberkasan institusi",
+        "description": "Menyelesaikan verifikasi institusi, memindahkan berkas temp (atau menerima upload langsung `multipart/form-data`), mengisi identitas & demografi agama, serta mengaktifkan status Penugasan menjadi `ACTIVE`.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "surat_pernyataan", "sk_pendirian", "profil_pt", "logo_url", "struktur_organisasi",
+                  "nama_pt", "jenis_pt", "visi", "misi",
+                  "jumlah_fakultas", "jumlah_prodi", "jumlah_dosen", "jumlah_tendik", "jumlah_mahasiswa", "jumlah_ormawa", "jumlah_ukm",
+                  "agama_islam", "agama_kristen", "agama_katolik", "agama_hindu", "agama_buddha", "agama_konghucu",
+                  "nama_pic", "jabatan_pic", "no_hp_pic", "email_pic"
+                ],
+                "properties": {
+                  "surat_pernyataan": { "type": "string", "description": "File PDF (maks 5MB) atau path string dari upload-temp" },
+                  "sk_pendirian": { "type": "string", "description": "File PDF (maks 5MB) atau path string dari upload-temp" },
+                  "profil_pt": { "type": "string", "description": "File PDF (maks 5MB) atau path string dari upload-temp" },
+                  "logo_url": { "type": "string", "description": "File JPG/PNG/WebP (maks 5MB) atau path string dari upload-temp" },
+                  "struktur_organisasi": { "type": "string", "description": "File PDF (maks 5MB) atau path string dari upload-temp" },
+                  "nama_pt": { "type": "string", "maxLength": 255 },
+                  "jenis_pt": { "type": "string", "maxLength": 100 },
+                  "visi": { "type": "string" },
+                  "misi": { "type": "string" },
+                  "jumlah_fakultas": { "type": "integer", "minimum": 0 },
+                  "jumlah_prodi": { "type": "integer", "minimum": 0 },
+                  "jumlah_dosen": { "type": "integer", "minimum": 0 },
+                  "jumlah_tendik": { "type": "integer", "minimum": 0 },
+                  "jumlah_mahasiswa": { "type": "integer", "minimum": 0 },
+                  "jumlah_ormawa": { "type": "integer", "minimum": 0 },
+                  "jumlah_ukm": { "type": "integer", "minimum": 0 },
+                  "agama_islam": { "type": "integer", "minimum": 0 },
+                  "agama_kristen": { "type": "integer", "minimum": 0 },
+                  "agama_katolik": { "type": "integer", "minimum": 0 },
+                  "agama_hindu": { "type": "integer", "minimum": 0 },
+                  "agama_buddha": { "type": "integer", "minimum": 0 },
+                  "agama_konghucu": { "type": "integer", "minimum": 0 },
+                  "nama_pic": { "type": "string", "maxLength": 255 },
+                  "jabatan_pic": { "type": "string", "maxLength": 255 },
+                  "no_hp_pic": { "type": "string", "maxLength": 20 },
+                  "email_pic": { "type": "string", "format": "email", "maxLength": 255 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Verifikasi berhasil dikirim", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "404": { "description": "Data Penugasan tidak ditemukan" },
+          "422": { "description": "Validasi gagal", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ValidationErrorResponse" } } } }
+        }
+      }
+    },
+    "/api/profile": {
+      "get": {
+        "tags": ["Profil & Baseline"],
+        "summary": "Ambil data profil peserta",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Data profil berhasil diambil", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } }
+        }
+      }
+    },
+    "/api/profile/baseline": {
+      "post": {
+        "tags": ["Profil & Baseline"],
+        "summary": "Simpan baseline profil (legacy endpoint)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": false,
+          "content": { "application/json": { "schema": { "type": "object", "additionalProperties": true } } }
+        },
+        "responses": {
+          "201": { "description": "Baseline berhasil disimpan", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } }
+        }
+      }
+    },
+    "/api/profile/status": {
+      "get": {
+        "tags": ["Profil & Baseline"],
+        "summary": "Ambil status verifikasi profil",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Status verifikasi berhasil diambil",
+            "content": {
+              "application/json": {
+                "example": { "success": true, "message": "Status verifikasi berhasil diambil", "data": { "status": "verifying" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/baseline": {
+      "post": {
+        "tags": ["Profil & Baseline"],
+        "summary": "Simpan/perbarui data baseline & dokumen legal (Tahap 1)",
+        "description": "Menyimpan data kuantitatif, kualitatif, agama, serta unggahan dokumen legal (PDF maks 2MB per berkas) untuk penugasan yang berstatus editable (`MODE_WRITE`).",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nama_institusi": { "type": "string", "maxLength": 255 },
+                  "jenis_institusi": { "type": "string", "enum": ["PTN", "PTS", "PTK"] },
+                  "nama_pic": { "type": "string", "maxLength": 255 },
+                  "jabatan_pic": { "type": "string", "maxLength": 255 },
+                  "no_hp_pic": { "type": "string", "maxLength": 20 },
+                  "jml_mahasiswa": { "type": "integer", "minimum": 0 },
+                  "jml_dosen": { "type": "integer", "minimum": 0 },
+                  "jml_tendik": { "type": "integer", "minimum": 0 },
+                  "jml_prodi": { "type": "integer", "minimum": 0 },
+                  "jml_ukm": { "type": "integer", "minimum": 0 },
+                  "jml_fakultas": { "type": "integer", "minimum": 0 },
+                  "visi": { "type": "string" },
+                  "misi": { "type": "string" },
+                  "agama[islam]": { "type": "integer", "minimum": 0 },
+                  "legal_documents[surat_pengantar]": { "type": "string", "format": "binary" },
+                  "legal_documents[sk_pendirian_pt]": { "type": "string", "format": "binary" },
+                  "legal_documents[sk_rektor_bela_negara]": { "type": "string", "format": "binary" },
+                  "legal_documents[struktur_organisasi]": { "type": "string", "format": "binary" },
+                  "legal_documents[pakta_integritas]": { "type": "string", "format": "binary" },
+                  "legal_documents[dokumen_akreditasi]": { "type": "string", "format": "binary" },
+                  "legal_documents[surat_pernyataan_pic]": { "type": "string", "format": "binary" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Data baseline berhasil disimpan", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "403": { "description": "Penugasan terkunci / tidak dapat diubah" },
+          "422": { "description": "Validasi gagal" }
+        }
+      }
+    },
+    "/api/penugasan/peserta/questions": {
+      "get": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Ambil seluruh pertanyaan rubrik & jawaban tersimpan",
+        "description": "Mengembalikan daftar seluruh pertanyaan beserta opsi jawaban, jawaban peserta yang sudah tersimpan, data profil identitas untuk perhitungan formula frontend, status edit, serta hash `version` untuk validasi cache.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Data berhasil diambil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Data berhasil diambil",
+                  "data": {
+                    "penugasan_id": 45,
+                    "status": "IN_PROGRESS",
+                    "is_edit_enabled": true,
+                    "lock_reason": null,
+                    "questions": [],
+                    "profil": {
+                      "jml_mahasiswa": 15000,
+                      "jml_dosen": 600,
+                      "jml_tendik": 300,
+                      "jml_prodi": 40,
+                      "jml_ukm": 25,
+                      "jml_fakultas": 7,
+                      "jml_ormawa": 18,
+                      "jml_agama_aktif": 6
+                    },
+                    "version": "9e107d9d372bb6826bd81d3542a419d6"
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" },
+          "404": { "description": "Master data pertanyaan belum dikonfigurasi" }
+        }
+      }
+    },
+    "/api/penugasan/peserta/questions/version": {
+      "get": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Cek versi cache rubrik & jawaban peserta",
+        "description": "Endpoint ringan untuk validasi cache rubrik di frontend (*stale-while-revalidate*).",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Versi rubrik saat ini",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "OK",
+                  "data": {
+                    "version": "9e107d9d372bb6826bd81d3542a419d6",
+                    "penugasan_status": "IN_PROGRESS"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/penugasan/peserta/save-answer": {
+      "post": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Auto-save satu jawaban pertanyaan",
+        "description": "Menyimpan atau memperbarui satu jawaban pertanyaan peserta sekaligus menjalankan sinkronisasi skor sistem otomatis (membutuhkan `MODE_WRITE`).",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  { "$ref": "#/components/schemas/JawabanItemInput" },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "note_reviewer": { "type": "string", "nullable": true }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Jawaban berhasil disimpan", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "403": { "description": "Formulir sudah dikunci (SUBMITTED/GRADED)" },
+          "422": { "description": "Validasi gagal" }
+        }
+      }
+    },
+    "/api/penugasan/peserta/save-draft": {
+      "post": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Simpan batch jawaban & submit penugasan",
+        "description": "Menyimpan sekumpulan jawaban dalam satu transaksi database, mengubah status penugasan menjadi `SUBMITTED`, dan menghitung ulang rekap skor sistem.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["answers"],
+                "properties": {
+                  "answers": {
+                    "type": "array",
+                    "items": { "$ref": "#/components/schemas/JawabanItemInput" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Semua jawaban berhasil disimpan dan di-submit",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Semua jawaban berhasil disimpan dan di-submit.",
+                  "data": { "saved_count": 40 }
+                }
+              }
+            }
+          },
+          "403": { "description": "Penugasan tidak dalam mode tulis" },
+          "422": { "description": "Validasi gagal" }
+        }
+      }
+    },
+    "/api/penugasan/peserta/finalize": {
+      "post": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Final lock penugasan peserta",
+        "description": "Memvalidasi bahwa seluruh pertanyaan wajib sudah terjawab, lalu mengunci status penugasan menjadi `SUBMITTED`.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Seluruh penugasan telah dikunci (Final Lock)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "403": { "description": "Penugasan sudah dikunci sebelumnya" },
+          "422": { "description": "Masih ada pertanyaan wajib yang belum dijawab" }
+        }
+      }
+    },
+    "/api/penugasan/peserta/current-progress": {
+      "get": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Ambil progres pengisian rubrik",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Data progres pengisian berhasil diambil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Data progres pengisian berhasil diambil",
+                  "data": {
+                    "total_questions": 40,
+                    "answered_questions": 25,
+                    "percentage": 63,
+                    "is_completed": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/penugasan/peserta/preview-results": {
+      "get": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Estimasi skor kasar sebelum review",
+        "description": "Menghitung estimasi total `skor_sistem` untuk penugasan yang sudah berstatus `MODE_READ` (final/submitted).",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Estimasi skor total berhasil dihitung",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Estimasi skor total berhasil dihitung",
+                  "data": {
+                    "estimated_score": 165,
+                    "label": "Estimasi Skor Kasar",
+                    "details": "Skor ini bersifat estimasi sebelum verifikasi Reviewer."
+                  }
+                }
+              }
+            }
+          },
+          "403": { "description": "Status penugasan belum memenuhi MODE_READ" }
+        }
+      }
+    },
+    "/api/penugasan/peserta/hasil": {
+      "get": {
+        "tags": ["Penugasan Peserta"],
+        "summary": "Ambil hasil evaluasi & rincian skor per kategori",
+        "description": "Mengembalikan rekap skor per kategori (bobot A=20%, B=30%, C=50%). Pada status `IN_PROGRESS`/`SUBMITTED`/`GRADED` menampilkan skor sistem (draft); pada `VALIDATING`/`FINALIZED`/`PUBLISHED` menampilkan skor validasi & catatan reviewer.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Data hasil berhasil diambil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Data hasil berhasil diambil",
+                  "data": {
+                    "status": "PUBLISHED",
+                    "is_published": true,
+                    "is_validated": true,
+                    "total_score": 172,
+                    "total_max": 200,
+                    "total_capaian_skor": 86.5,
+                    "tahun_periode": "2026",
+                    "institusi": "UPN Veteran Jawa Timur",
+                    "categories": [
+                      {
+                        "name": "A. Kebijakan dan Tata Kelola",
+                        "bobot": 20,
+                        "score": 22,
+                        "max": 25,
+                        "capaian_skor": 17.6,
+                        "items": []
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "Sesi penugasan aktif tidak ditemukan" }
+        }
+      }
+    },
+    "/api/penugasan/reviewer/tasks": {
+      "get": {
+        "tags": ["Penugasan Reviewer"],
+        "summary": "Ambil daftar plottingan tugas reviewer",
+        "description": "Khusus role `REVIEWER`. Mengembalikan ringkasan statistik dan daftar penugasan institusi yang di-plot ke reviewer terkait.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Daftar plottingan tugas berhasil diambil",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Daftar plottingan tugas berhasil diambil.",
+                  "data": {
+                    "total_tugas": 5,
+                    "menunggu_review": 2,
+                    "selesai_review": 3,
+                    "yang_belum_direview": [],
+                    "daftar_penugasan": []
+                  }
+                }
+              }
+            }
+          },
+          "403": { "description": "Akses khusus untuk Reviewer" },
+          "404": { "description": "Profil Reviewer tidak ditemukan" }
+        }
+      }
+    },
+    "/api/penugasan/reviewer/tasks/detail/{pesertaId}": {
+      "get": {
+        "tags": ["Penugasan Reviewer"],
+        "summary": "Ambil detail profil peserta, rubrik & jawaban untuk dinilai",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "pesertaId", "in": "path", "required": true, "schema": { "type": "integer" }, "description": "ID Penugasan peserta", "example": 45 }
+        ],
+        "responses": {
+          "200": { "description": "Detail tugas reviewer berhasil diambil", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessResponse" } } } },
+          "403": { "description": "Akses khusus untuk Reviewer" },
+          "404": { "description": "Data penugasan tidak ditemukan atau tidak memiliki hak akses" }
+        }
+      }
+    },
+    "/api/penugasan/reviewer/tasks/{pesertaId}/save-scores": {
+      "post": {
+        "tags": ["Penugasan Reviewer"],
+        "summary": "Simpan skor validasi & catatan reviewer (queued)",
+        "description": "Memasukkan pembaruan skor (`r1`/`r2`/`r3`) dan catatan per pertanyaan ke antrean FIFO `penilaian` (`SaveReviewerScoreJob`), lalu mengembalikan `job_id` untuk polling status.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "pesertaId", "in": "path", "required": true, "schema": { "type": "integer" }, "example": 45 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "scores": {
+                    "type": "object",
+                    "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 5 },
+                    "example": { "1": 5, "2": 4 }
+                  },
+                  "notes": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" },
+                    "example": { "1": "Bukti SK rektor lengkap dan valid.", "2": "Perlu lampiran absensi." }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Skor dimasukkan ke antrean penyimpanan",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Skor dimasukkan ke antrean penyimpanan.",
+                  "data": {
+                    "queued": true,
+                    "job_id": "550e8400-e29b-41d4-a716-446655440000"
+                  }
+                }
+              }
+            }
+          },
+          "403": { "description": "Bukan reviewer yang ditugaskan" },
+          "404": { "description": "Penugasan tidak ditemukan atau tidak dapat dinilai" },
+          "503": { "description": "Gangguan koneksi database sementara" }
+        }
+      }
+    },
+    "/api/penugasan/reviewer/tasks/{pesertaId}/save-status/{jobId}": {
+      "get": {
+        "tags": ["Penugasan Reviewer"],
+        "summary": "Cek status job penyimpanan skor reviewer",
+        "description": "Memeriksa status `SaveReviewerScoreJob` di cache: `queued`, `processing`, `success`, atau `failed`.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "pesertaId", "in": "path", "required": true, "schema": { "type": "integer" }, "example": 45 },
+          { "name": "jobId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" }, "example": "550e8400-e29b-41d4-a716-446655440000" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status penyimpanan",
+            "content": {
+              "application/json": {
+                "example": {
+                  "success": true,
+                  "message": "Status penyimpanan.",
+                  "data": {
+                    "status": "success",
+                    "error_type": null,
+                    "message": null
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "Status penyimpanan tidak ditemukan atau sudah kedaluwarsa" }
+        }
+      }
+    },
+    "/api/penugasan/reviewer/tasks/{pesertaId}/finalize": {
+      "post": {
+        "tags": ["Penugasan Reviewer"],
+        "summary": "Finalisasi penilaian reviewer",
+        "description": "Menunggu antrean skor aktif selesai (maks 3 detik), menyimpan catatan penilaian (*executive summary*, minimal 50 karakter), dan mengubah status penugasan menjadi `GRADED`.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "pesertaId", "in": "path", "required": true, "schema": { "type": "integer" }, "example": 45 }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["catatan_penilaian"],
+                "properties": {
+                  "catatan_penilaian": {
+                    "type": "string",
+                    "minLength": 50,
+                    "example": "Secara keseluruhan implementasi program bela negara sudah berjalan sangat baik dengan bukti dokumen pendukung yang lengkap dan terstruktur."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Penilaian berhasil difinalisasi. Status peserta berubah menjadi GRADED." },
+          "403": { "description": "Akses ditolak" },
+          "404": { "description": "Penugasan tidak ditemukan atau tidak dapat difinalisasi" },
+          "422": { "description": "Catatan penilaian kurang dari 50 karakter" }
+        }
+      }
+    },
+    "/admin/api/penugasan/{id}": {
+      "get": {
+        "tags": ["Admin Internal (Web Session)"],
+        "summary": "Detail penugasan lengkap untuk view readonly admin",
+        "security": [{ "sessionAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" }, "example": 45 }
+        ],
+        "responses": {
+          "200": { "description": "Detail penugasan, profil peserta, rubrik, serta skor R1/R2/R3" },
+          "401": { "description": "Sesi web belum terautentikasi" },
+          "404": { "description": "Penugasan tidak ditemukan" }
+        }
+      }
+    },
+    "/admin/api/penugasan/rekap-export-meta": {
+      "get": {
+        "tags": ["Admin Internal (Web Session)"],
+        "summary": "Metadata ekspor rekap gabungan penugasan",
+        "description": "Mengembalikan total PT sesuai filter dan daftar pertanyaan rubrik sekali saja sebelum penarikan chunk. Rate limit: 4 req/detik.",
+        "security": [{ "sessionAuth": [] }],
+        "parameters": [
+          { "name": "tahun_periode", "in": "query", "schema": { "type": "integer" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "search", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Metadata export rekap" },
+          "403": { "description": "Hanya tersedia untuk ADMIN" },
+          "429": { "description": "Batas rate limit 4 req/detik tercapai" }
+        }
+      }
+    },
+    "/admin/api/penugasan/rekap-export-chunk": {
+      "get": {
+        "tags": ["Admin Internal (Web Session)"],
+        "summary": "Chunk data ekspor rekap gabungan penugasan",
+        "description": "Keyset pagination (default 20, maks 25 PT/request). Rate limit: 4 req/detik.",
+        "security": [{ "sessionAuth": [] }],
+        "parameters": [
+          { "name": "after_id", "in": "query", "schema": { "type": "integer" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 25 } }
+        ],
+        "responses": {
+          "200": { "description": "Potongan data PT dan detail rubrik" },
+          "403": { "description": "Hanya tersedia untuk ADMIN" },
+          "429": { "description": "Batas rate limit tercapai" }
+        }
+      }
+    },
+    "/admin/api/daftar-nilai/export-meta": {
+      "get": {
+        "tags": ["Admin Internal (Web Session)"],
+        "summary": "Metadata ekspor daftar nilai",
+        "description": "Mengembalikan total PT, daftar periode tersedia, parameter pacing, dan `rubrik_schema`. Rate limit: 4 req/detik.",
+        "security": [{ "sessionAuth": [] }],
+        "parameters": [
+          { "name": "tahun_periode", "in": "query", "schema": { "type": "integer" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "search", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Metadata export daftar nilai" },
+          "403": { "description": "Hanya tersedia untuk ADMIN" },
+          "429": { "description": "Batas rate limit tercapai" }
+        }
+      }
+    },
+    "/admin/api/daftar-nilai/export-chunk": {
+      "get": {
+        "tags": ["Admin Internal (Web Session)"],
+        "summary": "Chunk data ekspor daftar nilai",
+        "description": "Keyset pagination (default/maks 25 PT/request) untuk pembuatan Excel/CSV di sisi client. Rate limit: 4 req/detik.",
+        "security": [{ "sessionAuth": [] }],
+        "parameters": [
+          { "name": "after_id", "in": "query", "schema": { "type": "integer" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "maximum": 25 } }
+        ],
+        "responses": {
+          "200": { "description": "Potongan data nilai PT" },
+          "403": { "description": "Hanya tersedia untuk ADMIN" },
+          "429": { "description": "Batas rate limit tercapai" }
+        }
+      }
+    }
+  }
+}
