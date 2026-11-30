@@ -1,6 +1,7 @@
 <?php
 
 
+use App\Http\Controllers\ApiDocsController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BeritaController;
 use App\Http\Controllers\CmsAssetController;
@@ -136,3 +137,8 @@ Route::middleware(['auth'])->group(function () {
     Route::match(['get', 'post'], '/admin/api/daftar-nilai/export-chunk', [DaftarNilaiExportController::class, 'chunk'])
         ->name('admin.daftar-nilai.export.chunk');
 });
+
+// Dokumentasi API Backend (Scalar)
+Route::get('/docs', [ApiDocsController::class, 'index'])->name('api.docs');
+Route::get('/docs/openapi.json', [ApiDocsController::class, 'spec'])->name('api.docs.spec');
+Route::redirect('/api/docs', '/docs');
