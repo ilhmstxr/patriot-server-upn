@@ -33,10 +33,7 @@ class Penugasan extends Model
             $nilai_3 = (float) ($model->nilai_reviewer_3 ?? 0);
             $model->nilai_rata_rata = round(($nilai_1 + $nilai_2) / 2, 2);
 
-            // Jika status divalidasi dan nilai final diubah manual, ubah status ke FINALIZED
-            if ($model->isDirty('total_skor_akhir') && $model->status === 'VALIDATING') {
-                $model->status = 'FINALIZED';
-            }
+            // Status FINALIZED ditetapkan lewat action "Tetapkan Nilai Final" di Daftar Nilai.
 
             // Jika nilai final (total_skor_akhir) diubah secara manual di request ini, simpan langsung
             if ($model->isDirty('total_skor_akhir')) {

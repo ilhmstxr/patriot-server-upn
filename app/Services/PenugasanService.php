@@ -39,6 +39,12 @@ class PenugasanService extends BaseService
     const MODE_ANY = 'any';
 
     /**
+     * Status yang masih boleh dinilai reviewer. Begitu salah satu reviewer finalisasi (GRADED),
+     * seluruh reviewer PT tersebut ikut terkunci.
+     */
+    public const REVIEWABLE_STATUSES = ['SUBMITTED', 'IN_PROGRESS'];
+
+    /**
      * Soal isian yang nilainya diturunkan dari profil institusi.
      * calculated_percentage = raw_input / jumlah pembagi * 100.
      * Ini satu-satunya sumber rumus — frontend hanya menampilkan preview-nya.
@@ -91,7 +97,8 @@ class PenugasanService extends BaseService
     // DONE
     private function guardUpdateAccess($penugasan)
     {
-        if (!in_array($penugasan->status, ['ACTIVE', 'IN_PROGRESS'])) {
+        // IN_PROGRESS = sedang dinilai reviewer, jadi peserta hanya boleh mengubah saat ACTIVE
+        if (!in_array($penugasan->status, ['ACTIVE'])) {
             throw new Exception("Gagal: Penugasan berstatus {$penugasan->status} tidak dapat diubah.", 403);
         }
 
@@ -107,7 +114,7 @@ class PenugasanService extends BaseService
     private function guardReadAccess($penugasan)
     {
         // Izinkan pembacaan jika sudah dikirim atau divalidasi/finalisasi/dipublikasi
-        if (!in_array($penugasan->status, ['SUBMITTED', 'GRADED', 'VALIDATING', 'FINALIZED', 'PUBLISHED'])) {
+        if (!in_array($penugasan->status, ['SUBMITTED', 'IN_PROGRESS', 'GRADED', 'FINALIZED', 'PUBLISHED'])) {
             throw new Exception("Gagal: Hasil penugasan belum tersedia untuk dilihat.", 403);
         }
         return $penugasan;
@@ -210,13 +217,13 @@ class PenugasanService extends BaseService
         $isEditEnabled = $timelineCheck['allowed'];
         $lockReason = $timelineCheck['reason'] ?? null;
 
-        // Override: jika status sudah SUBMITTED/GRADED/VALIDATING/FINALIZED/PUBLISHED, selalu lock
-        if (in_array($penugasan->status, ['SUBMITTED', 'GRADED', 'VALIDATING', 'FINALIZED', 'PUBLISHED'])) {
+        // Override: jika status sudah SUBMITTED/IN_PROGRESS/GRADED/FINALIZED/PUBLISHED, selalu lock
+        if (in_array($penugasan->status, ['SUBMITTED', 'IN_PROGRESS', 'GRADED', 'FINALIZED', 'PUBLISHED'])) {
             $isEditEnabled = false;
             $lockReason = match($penugasan->status) {
-                'SUBMITTED' => 'Formulir dikunci karena sudah mencapai batas waktu pengisian.',
-                'GRADED'    => 'Formulir dikunci karena sudah mencapai batas waktu pengisian.',
-                'VALIDATING'=> 'Formulir dikunci karena sedang dalam proses validasi.',
+                'SUBMITTED'   => 'Formulir dikunci karena sudah mencapai batas waktu pengisian.',
+                'IN_PROGRESS' => 'Formulir dikunci karena sedang dinilai reviewer.',
+                'GRADED'      => 'Formulir dikunci karena penilaian reviewer sudah selesai.',
                 'FINALIZED' => 'Formulir dikunci karena nilai final sudah disesuaikan.',
                 'PUBLISHED' => 'Nilai final yang sudah divalidasi reviewer sudah bisa dilihat.',
                 default     => 'Formulir dikunci.',
@@ -605,8 +612,8 @@ class PenugasanService extends BaseService
         // Misalnya menghitung statistik ringan untuk dashboard Reviewer
         $summary = [
             'total_tugas' => $penugasans->count(),
-            'menunggu_review' => $penugasans->where('status', 'SUBMITTED')->count(),
-            'selesai_review' => $penugasans->whereIn('status', ['GRADED', 'VALIDATING', 'FINALIZED', 'PUBLISHED'])->count(),
+            'menunggu_review' => $penugasans->whereIn('status', self::REVIEWABLE_STATUSES)->count(),
+            'selesai_review' => $penugasans->whereIn('status', ['GRADED', 'FINALIZED', 'PUBLISHED'])->count(),
             'yang_belum_direview' => $penugasans->whereIn('status', ['ACTIVE', 'IN_PROGRESS', 'SUBMITTED'])->values(),
             'daftar_penugasan' => $penugasans->values() // Reset key array
         ];
@@ -783,6 +790,9 @@ class PenugasanService extends BaseService
         }
 
         $catatanMap = $this->parseCatatanPenilaian($penugasan->catatan_penilaian);
+        $finalizerKey = in_array($penugasan->status, self::REVIEWABLE_STATUSES, true)
+            ? null
+            : $this->resolveFinalizerKey($penugasan);
 
         return [
             'reviewer_key' => $reviewerKey,
@@ -792,7 +802,11 @@ class PenugasanService extends BaseService
                 'total_skor_sistem' => $penugasan->total_skor_sistem,
                 'total_skor_akhir' => $penugasan->total_skor_akhir,
                 'tahun_periode' => $penugasan->tahun_periode,
-                'catatan_penilaian' => $reviewerKey ? ($catatanMap[$reviewerKey] ?? null) : ($catatanMap['r1'] ?? $catatanMap['r2'] ?? null),
+                // Executive summary hanya milik reviewer yang klik finalisasi
+                'catatan_penilaian' => $finalizerKey
+                    ? ($catatanMap[$finalizerKey] ?? null)
+                    : ($reviewerKey ? ($catatanMap[$reviewerKey] ?? null) : null),
+                'finalized_by' => $finalizerKey,
             ],
             'institusi' => $penugasan->institusi,
             'profil_peserta' => $identitas ? [
@@ -820,17 +834,21 @@ class PenugasanService extends BaseService
 
     /**
      * Get hasil data for peserta dashboard.
-     * - IN_PROGRESS/SUBMITTED/GRADED: tampilkan skor_sistem (draft, belum divalidasi)
-     * - PUBLISHED: tampilkan skor_validasi_reviewer (final, sudah dipublikasikan admin)
+     * - Sebelum PUBLISHED: tampilkan skor_sistem (draft, belum divalidasi)
+     * - PUBLISHED: total = nilai final admin, rincian & catatan per indikator dari reviewer
+     *   yang klik finalisasi, plus executive summary reviewer tersebut.
      */
     public function getHasilData(int $userId)
     {
         $penugasan = $this->repository->findActivePenugasanByUserId($userId);
         if (!$penugasan) {
             throw new Exception("Sesi penugasan aktif tidak ditemukan.", 404);
-        }        // Tentukan apakah ini hasil final (PUBLISHED) atau draft
+        }
+
+        // Nilai final hanya tampil setelah pengumuman (FINALIZED -> PUBLISHED oleh timeline)
         $isPublished = $penugasan->status === 'PUBLISHED';
-        $showReviewerScores = in_array($penugasan->status, ['VALIDATING', 'FINALIZED', 'PUBLISHED']);
+        $showReviewerScores = $isPublished;
+        $finalizerKey = $isPublished ? $this->resolveFinalizerKey($penugasan) : null;
 
         // Get all categories with their questions
         $allCategories = $this->pertanyaanRepository->getAllCategoriesWithPertanyaans();
@@ -862,14 +880,18 @@ class PenugasanService extends BaseService
                     // berlaku sekarang, bukan kolom skor_sistem yang mungkin hasil rubrik lama.
                     $skorSistem = $this->skorSistemTersimpan($pertanyaan, $answer);
 
-                    // VALIDATING/FINALIZED/PUBLISHED: pakai skor reviewer (r1/r2/r3) jika ada, fallback ke skor sistem.
+                    // PUBLISHED: pakai skor reviewer yang finalisasi, fallback ke skor sistem.
                     // Selain itu: selalu pakai skor sistem (draft).
                     // ponytail: ~1 query kecil per soal terjawab; pakai pertanyaans.OpsiJawaban
                     // eager-load + match di PHP kalau halaman ini terasa berat.
+                    $skorFinalizer = $this->reviewerValue($answer->skor_validasi_reviewer, $finalizerKey);
                     $displayScore = $showReviewerScores
-                        ? (int) ($answer->resolved_reviewer_score ?? $skorSistem)
+                        ? (int) ($skorFinalizer ?? $answer->resolved_reviewer_score ?? $skorSistem)
                         : $skorSistem;
                 }
+                $catatanFinalizer = ($showReviewerScores && $answer)
+                    ? $this->reviewerValue($answer->note_reviewer, $finalizerKey)
+                    : null;
                 $catData['score'] += $displayScore;
 
                 $catData['items'][] = [
@@ -879,8 +901,8 @@ class PenugasanService extends BaseService
                     'max' => 5,
                     'jawaban' => $answer ? ($this->formatJawabanTeksDisplay($answer->jawaban_teks) ?? ($answer->jawabanOpsi ? $answer->jawabanOpsi->keterangan : 'Belum diisi')) : 'Belum diisi',
                     'tautan' => $answer ? $answer->tautan_bukti_drive : null,
-                    // Catatan reviewer tampil jika sudah VALIDATING/FINALIZED/PUBLISHED
-                    'catatan' => ($showReviewerScores && $answer) ? $answer->note_reviewer : null,
+                    // Catatan reviewer yang finalisasi, hanya tampil saat PUBLISHED
+                    'catatan' => $catatanFinalizer,
                     'is_validated' => $showReviewerScores && $answer && ($answer->skor_validasi_reviewer !== null),
                 ];
             }
@@ -896,6 +918,16 @@ class PenugasanService extends BaseService
         $totalMax = array_sum(array_column($categories, 'max'));
         $totalCapaianSkor = round(array_sum(array_column($categories, 'capaian_skor')), 2);
 
+        // Setelah pengumuman: total memakai nilai final yang ditetapkan admin
+        if ($isPublished && $penugasan->total_skor_akhir !== null) {
+            $totalCapaianSkor = round((float) $penugasan->total_skor_akhir, 2);
+        }
+
+        $executiveSummary = null;
+        if ($isPublished && $finalizerKey) {
+            $executiveSummary = $this->parseCatatanPenilaian($penugasan->catatan_penilaian)[$finalizerKey] ?? null;
+        }
+
         return [
             'status' => $penugasan->status,
             'is_published' => $isPublished,
@@ -903,6 +935,7 @@ class PenugasanService extends BaseService
             'total_score' => $totalScore,
             'total_max' => $totalMax,
             'total_capaian_skor' => $totalCapaianSkor,
+            'catatan_penilaian' => $executiveSummary,
             'tahun_periode' => $penugasan->tahun_periode,
             'institusi' => $penugasan->institusi?->nama_institusi ?? '-',
             'categories' => array_values($categories),
@@ -981,6 +1014,42 @@ class PenugasanService extends BaseService
         }
 
         return ['r1' => trim($raw), 'r2' => null, 'r3' => null];
+    }
+
+    /**
+     * Ambil nilai milik satu reviewer dari kolom JSON {r1, r2, r3} (skor atau catatan).
+     */
+    private function reviewerValue($values, ?string $reviewerKey)
+    {
+        if (!$reviewerKey || !is_array($values)) {
+            return null;
+        }
+        $val = $values[$reviewerKey] ?? null;
+        return ($val === null || $val === '') ? null : $val;
+    }
+
+    /**
+     * Reviewer yang klik finalisasi (r1/r2/r3). Disimpan sebagai `finalized_by` di JSON catatan_penilaian.
+     * Data lama tanpa `finalized_by`: ambil reviewer pertama yang punya catatan.
+     */
+    public function resolveFinalizerKey($penugasan): ?string
+    {
+        $raw = $penugasan->catatan_penilaian ?? null;
+        if ($raw !== null && trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+            $key = is_array($decoded) ? ($decoded['finalized_by'] ?? null) : null;
+            if (in_array($key, ['r1', 'r2', 'r3'], true)) {
+                return $key;
+            }
+        }
+
+        $map = $this->parseCatatanPenilaian($raw);
+        foreach (['r1', 'r2', 'r3'] as $key) {
+            if (!empty($map[$key])) {
+                return $key;
+            }
+        }
+        return null;
     }
 
     /**
@@ -1153,8 +1222,15 @@ class PenugasanService extends BaseService
     public function saveReviewerScores($penugasan, string $reviewerKey, array $scores, array $notes)
     {
         return DB::transaction(function () use ($penugasan, $reviewerKey, $scores, $notes) {
+            // Kunci baris penugasan agar tidak balapan dengan finalisasi reviewer lain
+            $locked = \App\Models\Penugasan::whereKey($penugasan->id)->lockForUpdate()->first();
+            if (!$locked || !in_array($locked->status, self::REVIEWABLE_STATUSES, true)) {
+                throw new Exception("Penilaian PT ini sudah difinalisasi, nilai tidak dapat diubah lagi.", 409);
+            }
+
             $allIds = array_unique(array_merge(array_keys($scores), array_keys($notes)));
-            
+            $adaSkor = false;
+
             foreach ($allIds as $pertanyaanId) {
                 // LOCK FOR UPDATE (Pessimistic locking to guarantee FIFO / concurrency safety)
                 $respon = \App\Models\ResponPenugasan::where('penugasan_id', $penugasan->id)
@@ -1180,6 +1256,7 @@ class PenugasanService extends BaseService
                         $currentScores[$reviewerKey] = null;
                     } else {
                         $currentScores[$reviewerKey] = min(5, max(0, (int) $val));
+                        $adaSkor = true;
                     }
                     
                     $respon->skor_validasi_reviewer = $currentScores;
@@ -1201,6 +1278,11 @@ class PenugasanService extends BaseService
                 }
                 
                 $respon->save();
+            }
+
+            // Reviewer mana pun mulai mengisi (walau 1 indikator) -> IN_PROGRESS
+            if ($adaSkor && $locked->status === 'SUBMITTED') {
+                $locked->update(['status' => 'IN_PROGRESS']);
             }
 
             // Perbarui rekap skor JSON setelah skor reviewer disimpan
@@ -1268,26 +1350,24 @@ class PenugasanService extends BaseService
             throw new Exception("Finalisasi gagal: Masih ada {$belum} indikator yang belum Anda beri skor.", 422);
         }
 
-        // Simpan catatan penilaian (executive summary) per reviewer ke database
-        if ($catatanPenilaian !== null && trim($catatanPenilaian) !== '') {
-            $catatanMap = $this->parseCatatanPenilaian($penugasan->catatan_penilaian);
-            $catatanMap[$reviewerKey] = trim($catatanPenilaian);
-            $penugasan->catatan_penilaian = json_encode($catatanMap, JSON_UNESCAPED_UNICODE);
-            $penugasan->save();
-        }
+        // Cukup satu reviewer yang finalisasi: penugasan langsung GRADED dan seluruh reviewer PT ikut terkunci.
+        // Executive summary diambil dari reviewer yang klik finalisasi.
+        DB::transaction(function () use ($penugasan, $reviewerKey, $catatanPenilaian) {
+            $locked = \App\Models\Penugasan::whereKey($penugasan->id)->lockForUpdate()->first();
+            if (!$locked || !in_array($locked->status, self::REVIEWABLE_STATUSES, true)) {
+                throw new Exception("Finalisasi gagal: penilaian PT ini sudah difinalisasi reviewer lain.", 409);
+            }
 
-        // Set status ke GRADED hanya jika semua reviewer yang ditugaskan telah memfinalisasi
-        $r1Assigned = $penugasan->reviewer_1_id !== null;
-        $r2Assigned = $penugasan->reviewer_2_id !== null;
+            $catatanMap = $this->parseCatatanPenilaian($locked->catatan_penilaian);
+            if ($catatanPenilaian !== null && trim($catatanPenilaian) !== '') {
+                $catatanMap[$reviewerKey] = trim($catatanPenilaian);
+            }
+            $catatanMap['finalized_by'] = $reviewerKey;
 
-        $r1Completed = !$r1Assigned || ($this->countValidReviewerScoresForReviewer($penugasan->id, 'r1') >= $totalPertanyaan);
-        $r2Completed = !$r2Assigned || ($this->countValidReviewerScoresForReviewer($penugasan->id, 'r2') >= $totalPertanyaan);
-
-        if ($r1Completed && $r2Completed) {
-            $this->repository->updateStatusPenugasan($penugasan->id, 'GRADED');
-        } else {
-            $this->repository->updateStatusPenugasan($penugasan->id, 'IN_PROGRESS');
-        }
+            $locked->catatan_penilaian = json_encode($catatanMap, JSON_UNESCAPED_UNICODE);
+            $locked->status = 'GRADED';
+            $locked->save();
+        });
 
         // Update rekap skor final
         return $this->recapAndSaveSkor($penugasan);

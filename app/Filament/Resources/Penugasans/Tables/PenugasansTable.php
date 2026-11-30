@@ -11,7 +11,6 @@ use Filament\Actions\BulkAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\SelectColumn;
 use Filament\Tables\Filters\SelectFilter;
-use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Collection as SupportCollection;
 use App\Models\Penugasan;
 use App\Models\Reviewer;
@@ -40,7 +39,6 @@ class PenugasansTable
                         'IN_PROGRESS' => 'info',
                         'SUBMITTED'   => 'warning',
                         'GRADED'      => 'success',
-                        'VALIDATING'  => 'info',
                         'FINALIZED'   => 'warning',
                         'PUBLISHED'   => 'success',
                         default       => 'gray',
@@ -109,7 +107,6 @@ class PenugasansTable
                         'IN_PROGRESS' => 'IN_PROGRESS',
                         'SUBMITTED'   => 'SUBMITTED',
                         'GRADED'      => 'GRADED',
-                        'VALIDATING'  => 'VALIDATING',
                         'FINALIZED'   => 'FINALIZED',
                         'PUBLISHED'   => 'PUBLISHED',
                     ]),
@@ -153,18 +150,6 @@ class PenugasansTable
                                 'penugasan-rekap:start-export',
                                 filters: ['ids' => $ids],
                             );
-                        }),
-                    // Kirim ke Validasi semua yang GRADED sekaligus
-                    BulkAction::make('validateAll')
-                        ->label('Kirim ke Validasi')
-                        ->icon('heroicon-o-check-circle')
-                        ->color('info')
-                        ->requiresConfirmation()
-                        ->modalHeading('Kirim Semua Peserta Terpilih ke Validasi?')
-                        ->modalDescription('Hanya peserta dengan status GRADED yang akan dikirim ke status VALIDATING.')
-                        ->action(function (Collection $records): void {
-                            $records->where('status', 'GRADED')
-                                ->each(fn ($record) => $record->update(['status' => 'VALIDATING']));
                         }),
                     DeleteBulkAction::make(),
                 ]),

@@ -109,17 +109,12 @@ class ResumeReportService
         $radarMahasiswaSvg = $this->renderRadarMahasiswaSvg($mahasiswaData['radar_scores']);
 
         // 8. Catatan Penilaian / Executive Summary
-        $rawCatatan = trim($penugasan->catatan_penilaian ?? '');
-        $resolvedCatatan = '';
-        if ($rawCatatan !== '') {
-            $decodedCatatan = json_decode($rawCatatan, true);
-            if (is_array($decodedCatatan) && (array_key_exists('r1', $decodedCatatan) || array_key_exists('r2', $decodedCatatan))) {
-                $resolvedCatatan = trim((string) ($decodedCatatan['r1'] ?? '')) ?: trim((string) ($decodedCatatan['r2'] ?? ''));
-            } else {
-                $resolvedCatatan = $rawCatatan;
-            }
-        }
-        $catatanPenilaian = $resolvedCatatan !== '' ? $resolvedCatatan : null;
+        // Diambil dari reviewer yang klik finalisasi
+        $penugasanService = app(\App\Services\PenugasanService::class);
+        $finalizerKey = $penugasanService->resolveFinalizerKey($penugasan);
+        $catatanPenilaian = $finalizerKey
+            ? ($penugasanService->parseCatatanPenilaian($penugasan->catatan_penilaian)[$finalizerKey] ?? null)
+            : null;
 
         return [
             'penugasan' => $penugasan,

@@ -118,7 +118,6 @@ function getStatusBadgeStyle(status) {
         case 'FINALIZED':
             return { fill: 'FFFEF3C7', font: 'FFB45309' };
         case 'IN_PROGRESS':
-        case 'VALIDATING':
             return { fill: 'FFDBEAFE', font: 'FF1D4ED8' };
         default:
             return { fill: 'FFF3F4F6', font: 'FF374151' };

@@ -101,6 +101,11 @@
                 throw fail('Sesi berakhir, silakan login ulang.');
             }
             const data = await readJson(res);
+            if (res.status === 409 || data.errors?.error_type === 'locked') {
+                // Reviewer lain sudah finalisasi: kunci form, jangan dicoba ulang
+                this.handleReviewLocked(data.message);
+                throw fail(data.message || 'Penilaian sudah difinalisasi.', 'locked');
+            }
             if (!res.ok || !data.success) {
                 throw fail(data.message || ('HTTP ' + res.status), data.errors?.error_type || 'general');
             }
@@ -119,11 +124,34 @@
                 }
                 const st = sData.data?.status;
                 if (st === 'success') return true;
+                if (st === 'failed' && sData.data?.error_type === 'locked') {
+                    this.handleReviewLocked(sData.data?.message);
+                    throw fail(sData.data?.message || 'Penilaian sudah difinalisasi.', 'locked');
+                }
                 if (st === 'failed') {
                     throw fail(sData.data?.message || 'Gagal menyimpan ke database.', sData.data?.error_type || 'general');
                 }
             }
             throw fail('Penyimpanan belum diproses (antrean tertahan / waktu tunggu habis)', 'database');
+        },
+
+        // Salah satu reviewer PT sudah finalisasi: seluruh form reviewer ikut terkunci
+        handleReviewLocked(message) {
+            if (this.isDone) return;
+            this.isDone = true;
+            this.showLockConfirm = false;
+            this.clearAllRetries();
+            this.savePendingEdits({});
+            try { sessionStorage.removeItem(this.getCacheKey()); } catch (e) {}
+            this.fetchData();
+            if (window.Swal) {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Penilaian Sudah Difinalisasi',
+                    text: message || 'Penilaian PT ini sudah difinalisasi reviewer lain. Nilai tidak dapat diubah lagi.',
+                    confirmButtonColor: '#1b5e20'
+                });
+            }
         },
 
         copyErrorToClipboard() {
@@ -479,7 +507,7 @@
             return !this.adminReadonly;
         },
         get showReviewScore() {
-            return this.isReviewerEvaluating || ['GRADED', 'VALIDATING', 'FINALIZED', 'PUBLISHED'].includes(this.Penugasan.status);
+            return this.isReviewerEvaluating || ['GRADED', 'FINALIZED', 'PUBLISHED'].includes(this.Penugasan.status);
         },
         get hasilCategories() {
             return this.rubrikData.map(cat => {
@@ -767,10 +795,9 @@
             const s = this.Penugasan.status;
             const map = {
                 'ACTIVE'      : { label: 'Belum Submit',     color: 'bg-slate-100 text-slate-600',       icon: 'clock' },
-                'IN_PROGRESS' : { label: 'Dalam Pengerjaan', color: 'bg-blue-50 text-blue-600',          icon: 'pen-line' },
+                'IN_PROGRESS' : { label: 'Sedang Dinilai',   color: 'bg-blue-50 text-blue-600',          icon: 'pen-line' },
                 'SUBMITTED'   : { label: 'Menunggu Review',  color: 'bg-purple-50 text-purple-600',      icon: 'hourglass' },
                 'GRADED'      : { label: 'Sudah Dinilai',    color: 'bg-emerald-50 text-emerald-600',    icon: 'check-circle-2' },
-                'VALIDATING'  : { label: 'Validating',       color: 'bg-indigo-50 text-indigo-600',      icon: 'clipboard-check' },
                 'FINALIZED'   : { label: 'Finalized',        color: 'bg-amber-50 text-amber-600',        icon: 'check-square' },
                 'PUBLISHED'   : { label: 'Published',        color: 'bg-cyan-50 text-cyan-600',          icon: 'globe' },
                 'REJECTED'    : { label: 'Ditolak',          color: 'bg-rose-50 text-rose-600',          icon: 'x-circle' },
@@ -867,6 +894,8 @@
                         text: 'Penilaian dan catatan penilaian (executive summary) berhasil disimpan. Status peserta berubah menjadi GRADED.',
                         confirmButtonColor: '#1b5e20'
                     });
+                } else if (res.status === 409) {
+                    this.handleReviewLocked(result.message);
                 } else {
                     Swal.fire({
                         icon: 'error',
@@ -944,8 +973,9 @@
             }
             this.catatan_penilaian_r1 = (this.Penugasan && this.Penugasan.catatan_penilaian_r1) ? this.Penugasan.catatan_penilaian_r1 : '';
             this.catatan_penilaian_r2 = (this.Penugasan && this.Penugasan.catatan_penilaian_r2) ? this.Penugasan.catatan_penilaian_r2 : '';
-            // isDone = true jika status GRADED, VALIDATING, FINALIZED, PUBLISHED, atau REJECTED
-            this.isDone = ['GRADED', 'VALIDATING', 'FINALIZED', 'PUBLISHED', 'REJECTED'].includes(this.Penugasan.status);
+            // Reviewer hanya boleh menilai saat SUBMITTED / IN_PROGRESS.
+            // Begitu salah satu reviewer finalisasi (GRADED dst.), semua reviewer PT ini terkunci.
+            this.isDone = !['SUBMITTED', 'IN_PROGRESS'].includes(this.Penugasan.status);
             if (this.adminReadonly) this.isDone = true;
 
             const pendingEdits = (!this.isDone && fromServer) ? this.loadPendingEdits() : {};

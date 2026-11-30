@@ -119,7 +119,7 @@
             this.status = data.status;
             this.is_edit_enabled = data.is_edit_enabled;
 
-            const lockedStatuses = ['SUBMITTED', 'GRADED', 'PUBLISHED'];
+            const lockedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'GRADED', 'FINALIZED', 'PUBLISHED'];
             if (lockedStatuses.includes(data.status)) {
                 this.is_edit_enabled = false;
             }
@@ -168,7 +168,7 @@
                 const result = await res.json();
 
                 if (result.success && result.data.penugasan_status) {
-                    const lockedStatuses = ['SUBMITTED', 'GRADED', 'PUBLISHED'];
+                    const lockedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'GRADED', 'FINALIZED', 'PUBLISHED'];
                     if (lockedStatuses.includes(result.data.penugasan_status)) {
                         this.status = result.data.penugasan_status;
                         this.is_edit_enabled = false;

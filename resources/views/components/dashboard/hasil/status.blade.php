@@ -10,12 +10,12 @@
                 <i data-lucide="check-circle" class="w-[18px] h-[18px] text-white"></i>
             </div>
         </template>
-        <template x-if="!is_validated && (status === 'SUBMITTED' || status === 'GRADED')">
+        <template x-if="!is_validated && ['SUBMITTED', 'IN_PROGRESS', 'GRADED', 'FINALIZED'].includes(status)">
             <div class="w-[36px] h-[36px] bg-blue-600 rounded-lg flex items-center justify-center shrink-0 shadow-lg">
                 <i data-lucide="clock" class="w-[18px] h-[18px] text-white"></i>
             </div>
         </template>
-        <template x-if="status === 'IN_PROGRESS' || status === 'ACTIVE'">
+        <template x-if="status === 'ACTIVE'">
             <div class="w-[36px] h-[36px] bg-orange-500 rounded-lg flex items-center justify-center shrink-0 shadow-lg">
                 <i data-lucide="edit-3" class="w-[18px] h-[18px] text-white"></i>
             </div>
@@ -31,12 +31,22 @@
             Telah Divalidasi Asesor
         </div>
     </template>
-    <template x-if="!is_validated && (status === 'SUBMITTED' || status === 'GRADED')">
+    <template x-if="!is_validated && status === 'SUBMITTED'">
         <div class="bg-blue-600 text-white font-semibold text-[12px] px-4 py-2 rounded shrink-0">
             Menunggu Review Asesor
         </div>
     </template>
-    <template x-if="status === 'IN_PROGRESS' || status === 'ACTIVE'">
+    <template x-if="!is_validated && status === 'IN_PROGRESS'">
+        <div class="bg-blue-600 text-white font-semibold text-[12px] px-4 py-2 rounded shrink-0">
+            Sedang Dinilai Asesor
+        </div>
+    </template>
+    <template x-if="!is_validated && (status === 'GRADED' || status === 'FINALIZED')">
+        <div class="bg-blue-600 text-white font-semibold text-[12px] px-4 py-2 rounded shrink-0">
+            Menunggu Pengumuman
+        </div>
+    </template>
+    <template x-if="status === 'ACTIVE'">
         <div class="bg-orange-500 text-white font-semibold text-[12px] px-4 py-2 rounded shrink-0">
             Draft (Belum Submit)
         </div>

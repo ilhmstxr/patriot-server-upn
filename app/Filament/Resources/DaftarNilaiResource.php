@@ -16,6 +16,7 @@ use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Actions\BulkActionGroup;
 use Filament\Infolists\Components\TextEntry;
+use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Section;
 use Illuminate\Support\Collection as SupportCollection;
 
@@ -59,7 +60,6 @@ class DaftarNilaiResource extends Resource
                         'IN_PROGRESS' => 'info',
                         'SUBMITTED'   => 'warning',
                         'GRADED'      => 'success',
-                        'VALIDATING'  => 'info',
                         'FINALIZED'   => 'warning',
                         'PUBLISHED'   => 'success',
                         default       => 'gray',
@@ -138,7 +138,6 @@ class DaftarNilaiResource extends Resource
                         'IN_PROGRESS' => 'IN_PROGRESS',
                         'SUBMITTED'   => 'SUBMITTED',
                         'GRADED'      => 'GRADED',
-                        'VALIDATING'  => 'VALIDATING',
                         'FINALIZED'   => 'FINALIZED',
                         'PUBLISHED'   => 'PUBLISHED',
                     ]),
@@ -175,6 +174,17 @@ class DaftarNilaiResource extends Resource
                     ->openUrlInNewTab(),
             ])
             ->recordActions([
+                Action::make('tetapkan_nilai_final')
+                    ->label('Tetapkan Nilai Final')
+                    ->icon('heroicon-o-check-badge')
+                    ->color('warning')
+                    ->visible(fn (Penugasan $record): bool => $record->status === 'GRADED')
+                    ->requiresConfirmation()
+                    ->modalHeading('Tetapkan Nilai Final?')
+                    ->modalDescription(fn (Penugasan $record): string => 'Nilai final '
+                        . number_format((float) $record->total_skor_akhir, 2)
+                        . ' akan ditetapkan dan status berubah menjadi FINALIZED. Nilai tampil ke peserta setelah timeline pengumuman.')
+                    ->action(fn (Penugasan $record) => static::tetapkanNilaiFinal(collect([$record]))),
                 Action::make('detail_nilai')
                     ->label('Detail')
                     ->icon('heroicon-o-information-circle')
@@ -207,6 +217,14 @@ class DaftarNilaiResource extends Resource
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
+                    BulkAction::make('tetapkan_nilai_final_selected')
+                        ->label('Tetapkan Nilai Final')
+                        ->icon('heroicon-o-check-badge')
+                        ->color('warning')
+                        ->requiresConfirmation()
+                        ->modalHeading('Tetapkan Nilai Final untuk PT Terpilih?')
+                        ->modalDescription('Hanya PT berstatus GRADED dengan nilai final terisi yang diproses. Status berubah menjadi FINALIZED.')
+                        ->action(fn (SupportCollection $records) => static::tetapkanNilaiFinal($records)),
                     BulkAction::make('export_excel_selected')
                         ->label('Export Excel (.xlsx)')
                         ->icon('heroicon-o-table-cells')
@@ -255,6 +273,31 @@ class DaftarNilaiResource extends Resource
                         }),
                 ]),
             ]);
+    }
+
+    /**
+     * GRADED (reviewer sudah finalisasi) + nilai final admin -> FINALIZED.
+     */
+    public static function tetapkanNilaiFinal(SupportCollection $records): void
+    {
+        $diproses = 0;
+        $dilewati = 0;
+
+        foreach ($records as $record) {
+            $record = $record instanceof Penugasan ? $record : Penugasan::find($record);
+            if (!$record || $record->status !== 'GRADED' || (float) $record->total_skor_akhir <= 0) {
+                $dilewati++;
+                continue;
+            }
+            // saveQuietly: hook saving di model bisa menghitung ulang total_skor_akhir pilihan admin
+            $record->forceFill(['status' => 'FINALIZED'])->saveQuietly();
+            $diproses++;
+        }
+
+        $notif = Notification::make()
+            ->title("{$diproses} PT ditetapkan FINALIZED")
+            ->body($dilewati > 0 ? "{$dilewati} PT dilewati (belum GRADED atau nilai final kosong)." : null);
+        ($diproses > 0 ? $notif->success() : $notif->warning())->send();
     }
 
     public static function getPages(): array

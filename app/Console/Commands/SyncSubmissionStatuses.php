@@ -32,35 +32,23 @@ class SyncSubmissionStatuses extends Command
             $this->comment("Processing timeline for year: {$timeline->tahun_periode}");
 
             // 1. Auto-Lock (Transition to SUBMITTED)
+            // IN_PROGRESS tidak ikut: status itu berarti reviewer sudah mulai menilai.
             if (($timeline->closes_at && $now->gt($timeline->closes_at)) || $timeline->is_locked) {
                 $affected = $this->penugasanRepository->batchUpdateStatusByYear(
-                    $timeline->tahun_periode, 
-                    ['ACTIVE', 'IN_PROGRESS'], 
+                    $timeline->tahun_periode,
+                    ['ACTIVE'],
                     'SUBMITTED'
                 );
-                
+
                 if ($affected > 0) {
                     $this->info("Locked {$affected} submissions to SUBMITTED for year {$timeline->tahun_periode}.");
                 }
             }
 
-            // 2. Auto-Validate (Transition to VALIDATING)
-            if ($timeline->validation_at && $now->gt($timeline->validation_at)) {
-                // Transition SUBMITTED and GRADED to VALIDATING
-                $affectedValidating = $this->penugasanRepository->batchUpdateStatusByYear(
-                    $timeline->tahun_periode,
-                    ['SUBMITTED', 'GRADED'],
-                    'VALIDATING'
-                );
-
-                if ($affectedValidating > 0) {
-                    $this->info("Transitioned {$affectedValidating} submissions to VALIDATING for year {$timeline->tahun_periode}.");
-                }
-            }
-
-            // 3. Auto-Publish (Transition to PUBLISHED)
+            // 2. Auto-Publish (Transition to PUBLISHED)
             if ($timeline->results_published_at && $now->gt($timeline->results_published_at)) {
-                // Transition FINALIZED to PUBLISHED
+                // Hanya FINALIZED (reviewer sudah finalisasi + admin sudah tetapkan nilai final).
+                // GRADED yang belum ditetapkan admin menunggu sampai menjadi FINALIZED.
                 $affectedPublished = $this->penugasanRepository->batchUpdateStatusByYear(
                     $timeline->tahun_periode,
                     ['FINALIZED'],

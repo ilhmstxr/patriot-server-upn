@@ -259,6 +259,7 @@ class PenugasanController extends Controller
         $allPertanyaan = app(\App\Repositories\PertanyaanRepository::class)->getPertanyaanWithOpsiJawaban();
         $identitas = $penugasan->identitas;
         $catatanMap = $service->parseCatatanPenilaian($penugasan->catatan_penilaian);
+        $finalizerKey = $service->resolveFinalizerKey($penugasan);
 
         $jawabanMap = [];
         foreach ($penugasan->jawabans as $jawaban) {
@@ -350,7 +351,8 @@ class PenugasanController extends Controller
                 'reviewer_2_name' => $penugasan->reviewer2?->nama_lengkap,
                 'reviewer_3_name' => $penugasan->reviewer3?->nama_lengkap,
                 'tahun_periode' => $penugasan->tahun_periode,
-                'catatan_penilaian' => $catatanMap['r1'] ?? $catatanMap['r2'] ?? null,
+                'catatan_penilaian' => $finalizerKey ? ($catatanMap[$finalizerKey] ?? null) : null,
+                'finalized_by' => $finalizerKey,
                 'catatan_penilaian_r1' => $catatanMap['r1'] ?? null,
                 'catatan_penilaian_r2' => $catatanMap['r2'] ?? null,
             ],

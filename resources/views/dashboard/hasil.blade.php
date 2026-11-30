@@ -19,6 +19,7 @@
         status: 'Loading...',
         is_published: false,
         is_validated: false,
+        catatan_penilaian: null,
         error_message: '',
         
         async init() {
@@ -43,6 +44,7 @@
                     this.status = data.status;
                     this.is_published = data.is_published || false;
                     this.is_validated = data.is_validated || false;
+                    this.catatan_penilaian = data.catatan_penilaian || null;
                 } else if (response.status === 401) {
                     window.location.href = '/masuk';
                 } else {
@@ -75,6 +77,16 @@
                 <div class="space-y-5">
                     {{-- Banner Total Penilaian --}}
                     <x-dashboard.hasil.banner />
+
+                    {{-- Executive Summary dari reviewer yang finalisasi (tampil setelah pengumuman) --}}
+                    <template x-if="is_published && catatan_penilaian">
+                        <div class="bg-white border border-[#e0e0e0] rounded-lg p-5 md:p-6 shadow-sm">
+                            <p class="text-[11px] font-bold text-[#1b5e20] uppercase tracking-widest mb-2 flex items-center gap-2">
+                                <i data-lucide="file-text" class="w-4 h-4"></i> Catatan Penilaian (Executive Summary)
+                            </p>
+                            <p class="text-[14px] text-[#334155] leading-relaxed whitespace-pre-line" x-text="catatan_penilaian"></p>
+                        </div>
+                    </template>
 
                     {{-- Rincian Poin per Kategori --}}
                     <x-dashboard.hasil.kategori />

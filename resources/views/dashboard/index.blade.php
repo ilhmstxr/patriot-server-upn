@@ -57,7 +57,7 @@
                 this.profileData.identitas   = data.penugasan?.identitas;
                 this.is_peserta_profile_edit_enabled = data.is_peserta_profile_edit_enabled ?? false;
 
-                const lockedStatuses = ['SUBMITTED', 'GRADED', 'PUBLISHED'];
+                const lockedStatuses = ['SUBMITTED', 'IN_PROGRESS', 'GRADED', 'FINALIZED', 'PUBLISHED'];
                 if (data.penugasan && lockedStatuses.includes(data.penugasan.status)) {
                     this.is_peserta_profile_edit_enabled = false;
                 }

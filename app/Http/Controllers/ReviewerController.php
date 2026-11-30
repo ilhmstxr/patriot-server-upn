@@ -99,8 +99,11 @@ class ReviewerController extends Controller
             }
 
             $penugasan = $this->penugasanRepository->find($pesertaId);
-            if (!$penugasan || !in_array($penugasan->status, ['SUBMITTED', 'IN_PROGRESS', 'GRADED'])) {
+            if (!$penugasan) {
                  throw new \Exception("Penugasan tidak ditemukan atau tidak dapat dinilai.", 404);
+            }
+            if (!in_array($penugasan->status, PenugasanService::REVIEWABLE_STATUSES, true)) {
+                 return $this->errorResponse('Penilaian PT ini sudah difinalisasi, nilai tidak dapat diubah lagi.', 409, ['error_type' => 'locked']);
             }
 
             $reviewer = $this->reviewerRepository->findByUserId($user->id);
@@ -225,8 +228,11 @@ class ReviewerController extends Controller
             $catatanPenilaian = $request->input('catatan_penilaian');
 
             $penugasan = $this->penugasanRepository->find($pesertaId);
-            if (!$penugasan || !in_array($penugasan->status, ['SUBMITTED', 'IN_PROGRESS'])) {
+            if (!$penugasan) {
                  throw new \Exception("Penugasan tidak ditemukan atau tidak dapat difinalisasi.", 404);
+            }
+            if (!in_array($penugasan->status, PenugasanService::REVIEWABLE_STATUSES, true)) {
+                 throw new \Exception("Finalisasi gagal: penilaian PT ini sudah difinalisasi reviewer lain.", 409);
             }
 
             $reviewer = $this->reviewerRepository->findByUserId($user->id);

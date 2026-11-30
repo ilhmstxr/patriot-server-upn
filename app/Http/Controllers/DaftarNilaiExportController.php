@@ -402,6 +402,13 @@ class DaftarNilaiExportController extends Controller
             $r2 = trim((string) ($decoded['r2'] ?? ''));
             $r3 = trim((string) ($decoded['r3'] ?? ''));
 
+            // Executive summary = catatan reviewer yang klik finalisasi
+            $finalizer = $decoded['finalized_by'] ?? null;
+            if (in_array($finalizer, ['r1', 'r2', 'r3'], true)) {
+                $own = trim((string) ($decoded[$finalizer] ?? ''));
+                return $own !== '' ? $own : null;
+            }
+
             if ($r1 !== '' && $r2 !== '') {
                 $parts[] = "Catatan Penilai 1:\n" . $r1;
                 $parts[] = "Catatan Penilai 2:\n" . $r2;

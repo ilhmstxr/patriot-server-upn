@@ -105,21 +105,33 @@ class SaveReviewerScoreJob implements ShouldQueue
             );
 
             $this->updateStatus('success');
-        } catch (\Throwable $e) {
-            Log::error("SaveReviewerScoreJob failed: " . $e->getMessage(), [
-                'penugasan_id' => $this->penugasanId,
-                'reviewer_key' => $this->reviewerKey,
-                'trace'        => $e->getTraceAsString(),
-            ]);
-
-            if (self::isDatabaseError($e)) {
-                $this->updateStatus('failed', 'database', self::DB_ERROR_MESSAGE);
-            } else {
-                // Detail teknis hanya di log, bukan untuk pengguna
-                $this->updateStatus('failed', 'general', self::GENERAL_ERROR_MESSAGE);
+        } catch (\Exception $e) {
+            if ($e->getCode() === 409) {
+                // Penugasan sudah difinalisasi reviewer lain: bukan error sistem, jangan di-retry
+                $this->updateStatus('failed', 'locked', $e->getMessage());
+                return;
             }
-
-            throw $e; // Re-throw agar tercatat di failed_jobs
+            $this->handleFailure($e);
+        } catch (\Throwable $e) {
+            $this->handleFailure($e);
         }
+    }
+
+    private function handleFailure(\Throwable $e): void
+    {
+        Log::error("SaveReviewerScoreJob failed: " . $e->getMessage(), [
+            'penugasan_id' => $this->penugasanId,
+            'reviewer_key' => $this->reviewerKey,
+            'trace'        => $e->getTraceAsString(),
+        ]);
+
+        if (self::isDatabaseError($e)) {
+            $this->updateStatus('failed', 'database', self::DB_ERROR_MESSAGE);
+        } else {
+            // Detail teknis hanya di log, bukan untuk pengguna
+            $this->updateStatus('failed', 'general', self::GENERAL_ERROR_MESSAGE);
+        }
+
+        throw $e; // Re-throw agar tercatat di failed_jobs
     }
 }

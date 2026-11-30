@@ -47,15 +47,15 @@ class SyncSubmissionStatusesTest extends TestCase
         $this->artisan('app:sync-submission-statuses')
             ->assertExitCode(0);
 
-        // Both SUBMITTED and GRADED should become VALIDATING
+        // VALIDATING sudah dihapus: SUBMITTED & GRADED tetap, menunggu finalisasi / nilai final admin
         $this->assertDatabaseHas('penugasans', [
             'id' => $submittedPenugasan->id,
-            'status' => 'VALIDATING',
+            'status' => 'SUBMITTED',
         ]);
 
         $this->assertDatabaseHas('penugasans', [
             'id' => $gradedPenugasan->id,
-            'status' => 'VALIDATING',
+            'status' => 'GRADED',
         ]);
 
         // FINALIZED should become PUBLISHED
