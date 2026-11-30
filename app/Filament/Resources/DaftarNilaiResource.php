@@ -27,6 +27,10 @@ class DaftarNilaiResource extends Resource
 
     protected static ?string $navigationLabel = 'Daftar Nilai';
 
+    protected static ?string $modelLabel = 'Daftar Nilai';
+
+    protected static ?string $pluralModelLabel = 'Daftar Nilai';
+
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedPresentationChartBar;
 
     public static function form(Schema $schema): Schema
