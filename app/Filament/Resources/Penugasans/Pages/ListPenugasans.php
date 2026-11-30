@@ -36,6 +36,19 @@ class ListPenugasans extends ListRecords
     {
         $filters = [];
 
+        if (!empty($this->selectedTableRecords) || $this->isTrackingDeselectedTableRecords) {
+            $selectedIds = $this->getSelectedTableRecords(shouldFetchSelectedRecords: false)
+                ->map(fn ($item) => (int) (is_object($item) ? $item->getKey() : $item))
+                ->filter(fn (int $id) => $id > 0)
+                ->values()
+                ->all();
+
+            if (!empty($selectedIds)) {
+                $filters['ids'] = $selectedIds;
+                return $filters;
+            }
+        }
+
         $tahun = $this->tableFilters['tahun_periode']['value'] ?? null;
         if (filled($tahun)) {
             $filters['tahun_periode'] = (int) $tahun;

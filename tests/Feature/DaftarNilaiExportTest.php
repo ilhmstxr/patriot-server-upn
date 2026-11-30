@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Resources\DaftarNilais\Pages\ListDaftarNilais;
 use App\Http\Controllers\DaftarNilaiExportController;
 use App\Models\Identitas;
 use App\Models\Institusi;
@@ -14,6 +15,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class DaftarNilaiExportTest extends TestCase
@@ -215,5 +217,55 @@ class DaftarNilaiExportTest extends TestCase
             ->getJson(route('admin.daftar-nilai.export.chunk', ['mode' => 'summary']))
             ->assertStatus(429)
             ->assertJsonPath('success', false);
+    }
+
+    public function test_selected_ids_post_filter_and_bulk_action_export_only_selected_rows(): void
+    {
+        $admin = $this->createAdmin();
+        $pUser1 = $this->createPeserta('dn-sel-1@example.test');
+        $pUser2 = $this->createPeserta('dn-sel-2@example.test');
+        $pUser3 = $this->createPeserta('dn-sel-3@example.test');
+
+        $inst1 = Institusi::create(['id' => (string) Str::uuid(), 'nama_institusi' => 'DN Terpilih 1', 'jenis_institusi' => 'PTN']);
+        $inst2 = Institusi::create(['id' => (string) Str::uuid(), 'nama_institusi' => 'DN Tidak Dipilih', 'jenis_institusi' => 'PTN']);
+        $inst3 = Institusi::create(['id' => (string) Str::uuid(), 'nama_institusi' => 'DN Terpilih 3', 'jenis_institusi' => 'PTS']);
+
+        $pen1 = Penugasan::create(['user_id' => $pUser1->id, 'institution_id' => $inst1->id, 'tahun_periode' => 2026, 'status' => 'GRADED', 'nama_pic' => 'P1', 'no_hp_pic' => '081', 'nilai_reviewer_1' => 80, 'nilai_reviewer_2' => 80]);
+        $pen2 = Penugasan::create(['user_id' => $pUser2->id, 'institution_id' => $inst2->id, 'tahun_periode' => 2026, 'status' => 'GRADED', 'nama_pic' => 'P2', 'no_hp_pic' => '082', 'nilai_reviewer_1' => 70, 'nilai_reviewer_2' => 70]);
+        $pen3 = Penugasan::create(['user_id' => $pUser3->id, 'institution_id' => $inst3->id, 'tahun_periode' => 2026, 'status' => 'GRADED', 'nama_pic' => 'P3', 'no_hp_pic' => '083', 'nilai_reviewer_1' => 90, 'nilai_reviewer_2' => 90]);
+
+        RateLimiter::clear('daftar-nilai-export:' . $admin->id);
+
+        $this->actingAs($admin)
+            ->postJson(route('admin.daftar-nilai.export.meta'), ['ids' => [$pen1->id, $pen3->id]])
+            ->assertOk()
+            ->assertJsonPath('data.total', 2);
+
+        $chunkRes = $this->actingAs($admin)
+            ->postJson(route('admin.daftar-nilai.export.chunk'), ['ids' => [$pen1->id, $pen3->id], 'mode' => 'summary'])
+            ->assertOk()
+            ->assertJsonCount(2, 'data.items');
+
+        $returnedIds = collect($chunkRes->json('data.items'))->pluck('id')->all();
+        $this->assertSame([$pen1->id, $pen3->id], $returnedIds);
+
+        Livewire::actingAs($admin)
+            ->test(ListDaftarNilais::class)
+            ->callTableBulkAction('export_excel_selected', [$pen1, $pen3])
+            ->assertDispatched('daftar-nilai:start-export', function (string $event, array $params) use ($pen1, $pen3): bool {
+                return ($params['format'] ?? null) === 'excel'
+                    && ($params['filters']['ids'] ?? []) === [$pen1->id, $pen3->id];
+            })
+            ->callTableBulkAction('export_csv_selected', [$pen1, $pen3])
+            ->assertDispatched('daftar-nilai:start-export', function (string $event, array $params) use ($pen1, $pen3): bool {
+                return ($params['format'] ?? null) === 'csv'
+                    && ($params['filters']['ids'] ?? []) === [$pen1->id, $pen3->id];
+            })
+            ->selectTableRecords([$pen1->id, $pen3->id])
+            ->callAction('export_excel')
+            ->assertDispatched('daftar-nilai:start-export', function (string $event, array $params) use ($pen1, $pen3): bool {
+                return ($params['format'] ?? null) === 'excel'
+                    && ($params['filters']['ids'] ?? []) === [$pen1->id, $pen3->id];
+            });
     }
 }

@@ -440,6 +440,7 @@ function populateSheet1Summary(wb, dataset, filters) {
     const r2 = ws.getRow(2);
     r2.height = 18;
     const filterParts = [];
+    if (Array.isArray(filters?.ids) && filters.ids.length > 0) filterParts.push(`Terpilih: ${filters.ids.length} PT`);
     if (filters?.tahun_periode) filterParts.push(`Periode: ${filters.tahun_periode}`);
     if (filters?.status) filterParts.push(`Status: ${filters.status}`);
     if (filters?.search) filterParts.push(`Pencarian: "${filters.search}"`);

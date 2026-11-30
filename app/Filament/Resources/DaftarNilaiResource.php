@@ -13,8 +13,11 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\SelectColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Actions\Action;
+use Filament\Actions\BulkAction;
+use Filament\Actions\BulkActionGroup;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Section;
+use Illuminate\Support\Collection as SupportCollection;
 
 class DaftarNilaiResource extends Resource
 {
@@ -197,6 +200,56 @@ class DaftarNilaiResource extends Resource
                     ->color('success')
                     ->url(fn (Penugasan $record): string => route('penugasan.resume.pdf', $record->id))
                     ->openUrlInNewTab(),
+            ])
+            ->toolbarActions([
+                BulkActionGroup::make([
+                    BulkAction::make('export_excel_selected')
+                        ->label('Export Excel (.xlsx)')
+                        ->icon('heroicon-o-table-cells')
+                        ->color('success')
+                        ->fetchSelectedRecords(false)
+                        ->deselectRecordsAfterCompletion(false)
+                        ->action(function (SupportCollection $records, $livewire): void {
+                            $ids = $records
+                                ->map(fn ($item) => (int) (is_object($item) ? $item->getKey() : $item))
+                                ->filter(fn (int $id) => $id > 0)
+                                ->values()
+                                ->all();
+
+                            if (empty($ids)) {
+                                return;
+                            }
+
+                            $livewire->dispatch(
+                                'daftar-nilai:start-export',
+                                format: 'excel',
+                                filters: ['ids' => $ids],
+                            );
+                        }),
+                    BulkAction::make('export_csv_selected')
+                        ->label('Export CSV')
+                        ->icon('heroicon-o-document-text')
+                        ->color('gray')
+                        ->fetchSelectedRecords(false)
+                        ->deselectRecordsAfterCompletion(false)
+                        ->action(function (SupportCollection $records, $livewire): void {
+                            $ids = $records
+                                ->map(fn ($item) => (int) (is_object($item) ? $item->getKey() : $item))
+                                ->filter(fn (int $id) => $id > 0)
+                                ->values()
+                                ->all();
+
+                            if (empty($ids)) {
+                                return;
+                            }
+
+                            $livewire->dispatch(
+                                'daftar-nilai:start-export',
+                                format: 'csv',
+                                filters: ['ids' => $ids],
+                            );
+                        }),
+                ]),
             ]);
     }
 

@@ -4,11 +4,19 @@
  * Server Protection Design:
  * - Server only sends lean JSON chunks via keyset cursor pagination (max 25 PT/request).
  * - Client enforces pacing delay (>= 260ms between requests => <= 100 PT/second) + auto Retry-After on HTTP 429.
+ * - Supports exporting either filtered rows or explicitly selected row IDs (via POST JSON to avoid URL length limits).
  * - All score aggregation, HTML5 Canvas chart rendering, and ExcelJS zip/XML assembly happen in the client browser.
  */
 
 import { CanvasChartRenderer } from './export/chart-renderer.js';
 import { buildDaftarNilaiWorkbook } from './export/excel-builder.js';
+import {
+    formatDateStamp,
+    normalizeSelectedIds,
+    requestExportJson,
+    sleep,
+    triggerBrowserDownload,
+} from './export/export-http.js';
 import { buildDashboardCsv } from './export/rubrik-calculator.js';
 
 let cachedExcelJsPromise = null;
@@ -19,136 +27,39 @@ async function loadExcelJs() {
     return cachedExcelJsPromise;
 }
 
-function sleep(ms, signal) {
-    return new Promise((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException('Export dibatalkan.', 'AbortError'));
-            return;
-        }
-        const timer = setTimeout(() => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve();
-        }, ms);
-        const onAbort = () => {
-            clearTimeout(timer);
-            reject(new DOMException('Export dibatalkan.', 'AbortError'));
-        };
-        signal?.addEventListener('abort', onAbort, { once: true });
-    });
-}
-
-async function fetchJsonWithRetry(url, signal, maxRetries = 5) {
-    let attempt = 0;
-
-    while (true) {
-        if (signal?.aborted) {
-            throw new DOMException('Export dibatalkan.', 'AbortError');
-        }
-
-        const response = await fetch(url, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: {
-                Accept: 'application/json',
-                'X-Requested-With': 'XMLHttpRequest',
-            },
-            signal,
-        });
-
-        if (response.status === 429 && attempt < maxRetries) {
-            attempt++;
-            const retryHeader = Number(response.headers.get('Retry-After') || 1);
-            const waitMs = Math.max(500, retryHeader * 1000) + attempt * 250;
-            await sleep(waitMs, signal);
-            continue;
-        }
-
-        if (!response.ok) {
-            let errMsg = `Gagal mengambil data (HTTP ${response.status}).`;
-            const detailLines = [
-                `HTTP Status : ${response.status} ${response.statusText || ''}`.trim(),
-                `Endpoint    : ${url}`,
-            ];
-
-            try {
-                const rawText = await response.text();
-                try {
-                    const payload = JSON.parse(rawText);
-                    if (payload?.message) errMsg = payload.message;
-                    if (payload?.exception) detailLines.push(`Exception   : ${payload.exception}`);
-                    if (payload?.file) detailLines.push(`File        : ${payload.file}${payload.line ? ':' + payload.line : ''}`);
-                } catch {
-                    if (rawText) {
-                        detailLines.push(`Response    : ${rawText.slice(0, 600)}`);
-                    }
-                }
-            } catch {
-                // ignore body read error
-            }
-
-            const err = new Error(errMsg);
-            err.details = [`Message     : ${errMsg}`, ...detailLines].join('\n');
-            throw err;
-        }
-
-        const json = await response.json();
-        if (!json?.success) {
-            const errMsg = json?.message || 'Respons server tidak valid.';
-            const err = new Error(errMsg);
-            err.details = [
-                `Message     : ${errMsg}`,
-                `Endpoint    : ${url}`,
-                `Payload     : ${JSON.stringify(json).slice(0, 600)}`,
-            ].join('\n');
-            throw err;
-        }
-
-        return json.data;
-    }
-}
-
-function triggerBrowserDownload(blob, filename) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-function formatDateStamp() {
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
-}
-
 /**
  * Fetch all PT items in throttled, keyset-paginated chunks (<= 100 PT/sec).
  */
-async function fetchAllChunks({ metaUrl, chunkUrl, mode, filters = {}, signal, onProgress }) {
-    const baseParams = new URLSearchParams();
-    if (filters.tahun_periode) baseParams.set('tahun_periode', String(filters.tahun_periode));
-    if (filters.status) baseParams.set('status', String(filters.status));
-    if (filters.search) baseParams.set('search', String(filters.search));
+async function fetchAllChunks({ metaUrl, chunkUrl, mode, filters = {}, csrfToken = '', signal, onProgress }) {
+    const baseParams = {};
+    if (filters.tahun_periode) baseParams.tahun_periode = filters.tahun_periode;
+    if (filters.status) baseParams.status = filters.status;
+    if (filters.search) baseParams.search = filters.search;
+
+    const selectedIds = normalizeSelectedIds(filters.ids);
 
     onProgress?.({
         phase: 'meta',
         percent: 2,
         title: 'Memeriksa data di server...',
-        detail: 'Menyiapkan metadata & skema rubrik...',
+        detail: selectedIds.length > 0
+            ? `Menyiapkan export ${selectedIds.length} PT terpilih...`
+            : 'Menyiapkan metadata & skema rubrik...',
     });
 
-    const metaQuery = baseParams.toString();
-    const meta = await fetchJsonWithRetry(metaQuery ? `${metaUrl}?${metaQuery}` : metaUrl, signal);
+    const meta = await requestExportJson(metaUrl, {
+        params: baseParams,
+        ids: selectedIds,
+        csrfToken,
+        signal,
+    });
 
     const total = Number(meta.total || 0);
     const chunkSize = Math.min(25, Math.max(1, Number(meta.chunk_size || 25)));
     const delayMs = Math.max(250, Number(meta.delay_ms || 260));
 
     if (total === 0) {
-        return { meta, items: [] };
+        return { meta, items: [], selectedIds };
     }
 
     const items = [];
@@ -165,19 +76,24 @@ async function fetchAllChunks({ metaUrl, chunkUrl, mode, filters = {}, signal, o
         const startedAt = performance.now();
         batchNo++;
 
-        const params = new URLSearchParams(baseParams);
-        params.set('cursor', String(cursor));
-        params.set('limit', String(chunkSize));
-        params.set('mode', mode);
+        const chunkData = await requestExportJson(chunkUrl, {
+            params: {
+                ...baseParams,
+                cursor,
+                limit: chunkSize,
+                mode,
+            },
+            ids: selectedIds,
+            csrfToken,
+            signal,
+        });
 
-        const chunkData = await fetchJsonWithRetry(`${chunkUrl}?${params.toString()}`, signal);
         const batchItems = Array.isArray(chunkData.items) ? chunkData.items : [];
         items.push(...batchItems);
 
         hasMore = Boolean(chunkData.has_more && chunkData.next_cursor);
         cursor = chunkData.next_cursor || cursor;
 
-        // Fetch phase occupies 5%..45% for Excel (or 5%..90% for CSV)
         const maxFetchPct = mode === 'full' ? 45 : 90;
         const fetchPct = Math.min(maxFetchPct, 5 + Math.round((items.length / total) * (maxFetchPct - 5)));
 
@@ -188,7 +104,6 @@ async function fetchAllChunks({ metaUrl, chunkUrl, mode, filters = {}, signal, o
             detail: `${items.length} / ${total} Perguruan Tinggi diambil (limit ≤ ${meta.max_per_second || 100} data/detik)`,
         });
 
-        // Pacing delay agar server tidak pernah menerima burst request > 100 PT/detik
         if (hasMore) {
             const elapsed = performance.now() - startedAt;
             const remainingWait = Math.max(0, delayMs - elapsed);
@@ -198,25 +113,26 @@ async function fetchAllChunks({ metaUrl, chunkUrl, mode, filters = {}, signal, o
         }
     }
 
-    return { meta, items };
+    return { meta, items, selectedIds };
 }
 
 /**
  * Public API mounted on window.PatriotDaftarNilaiExport
  */
 window.PatriotDaftarNilaiExport = {
-    async exportExcel({ metaUrl, chunkUrl, filters = {}, signal, onProgress }) {
-        const { meta, items } = await fetchAllChunks({
+    async exportExcel({ metaUrl, chunkUrl, filters = {}, csrfToken = '', signal, onProgress }) {
+        const { meta, items, selectedIds } = await fetchAllChunks({
             metaUrl,
             chunkUrl,
             mode: 'full',
             filters,
+            csrfToken,
             signal,
             onProgress,
         });
 
         if (items.length === 0) {
-            throw new Error('Tidak ada data Daftar Nilai yang sesuai filter untuk di-export.');
+            throw new Error('Tidak ada data Daftar Nilai yang sesuai pilihan/filter untuk di-export.');
         }
 
         const ExcelJS = await loadExcelJs();
@@ -250,7 +166,6 @@ window.PatriotDaftarNilaiExport = {
                 detail: `Menyusun ${items.length + 1} sheet (1 Dashboard + ${items.length} PT) menjadi 1 file Excel...`,
             });
 
-            // Beri kesempatan UI melukis progress 94% sebelum kompresi zip
             await sleep(30, signal);
 
             const buffer = await workbook.xlsx.writeBuffer();
@@ -259,7 +174,8 @@ window.PatriotDaftarNilaiExport = {
             });
 
             const periodeTag = filters.tahun_periode ? `_${filters.tahun_periode}` : '';
-            const filename = `Daftar_Nilai_Patriot_Metric${periodeTag}_${formatDateStamp()}.xlsx`;
+            const selectedTag = selectedIds.length > 0 ? `_terpilih_${items.length}pt` : '';
+            const filename = `Daftar_Nilai_Patriot_Metric${periodeTag}${selectedTag}_${formatDateStamp()}.xlsx`;
             triggerBrowserDownload(blob, filename);
 
             onProgress?.({
@@ -275,18 +191,19 @@ window.PatriotDaftarNilaiExport = {
         }
     },
 
-    async exportCsv({ metaUrl, chunkUrl, filters = {}, signal, onProgress }) {
-        const { items } = await fetchAllChunks({
+    async exportCsv({ metaUrl, chunkUrl, filters = {}, csrfToken = '', signal, onProgress }) {
+        const { items, selectedIds } = await fetchAllChunks({
             metaUrl,
             chunkUrl,
             mode: 'summary',
             filters,
+            csrfToken,
             signal,
             onProgress,
         });
 
         if (items.length === 0) {
-            throw new Error('Tidak ada data Daftar Nilai yang sesuai filter untuk di-export.');
+            throw new Error('Tidak ada data Daftar Nilai yang sesuai pilihan/filter untuk di-export.');
         }
 
         onProgress?.({
@@ -300,7 +217,8 @@ window.PatriotDaftarNilaiExport = {
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
 
         const periodeTag = filters.tahun_periode ? `_${filters.tahun_periode}` : '';
-        const filename = `Dashboard_Nilai_Patriot_Metric${periodeTag}_${formatDateStamp()}.csv`;
+        const selectedTag = selectedIds.length > 0 ? `_terpilih_${items.length}pt` : '';
+        const filename = `Dashboard_Nilai_Patriot_Metric${periodeTag}${selectedTag}_${formatDateStamp()}.csv`;
         triggerBrowserDownload(blob, filename);
 
         onProgress?.({

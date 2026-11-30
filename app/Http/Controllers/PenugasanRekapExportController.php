@@ -73,10 +73,14 @@ class PenugasanRekapExportController extends Controller
         $tahunPeriode = $request->filled('tahun_periode') ? (int) $request->input('tahun_periode') : null;
         $status = $request->filled('status') ? strtoupper(trim((string) $request->input('status'))) : null;
         $search = $request->filled('search') ? trim((string) $request->input('search')) : null;
+        $selectedIds = $this->extractFilterIds($request);
 
         $countQuery = DB::table('penugasans as p')
             ->leftJoin('institusis as i', 'i.id', '=', 'p.institution_id');
 
+        if (!empty($selectedIds)) {
+            $countQuery->whereIn('p.id', $selectedIds);
+        }
         if ($tahunPeriode !== null) {
             $countQuery->where('p.tahun_periode', $tahunPeriode);
         }
@@ -170,6 +174,7 @@ class PenugasanRekapExportController extends Controller
         $tahunPeriode = $request->filled('tahun_periode') ? (int) $request->input('tahun_periode') : null;
         $status = $request->filled('status') ? strtoupper(trim((string) $request->input('status'))) : null;
         $search = $request->filled('search') ? trim((string) $request->input('search')) : null;
+        $selectedIds = $this->extractFilterIds($request);
 
         // Query 1: Ambil batch penugasan + institusi + nama reviewer
         $query = DB::table('penugasans as p')
@@ -178,6 +183,9 @@ class PenugasanRekapExportController extends Controller
             ->leftJoin('reviewers as r2', 'r2.id', '=', 'p.reviewer_2_id')
             ->where('p.id', '>', $cursor);
 
+        if (!empty($selectedIds)) {
+            $query->whereIn('p.id', $selectedIds);
+        }
         if ($tahunPeriode !== null) {
             $query->where('p.tahun_periode', $tahunPeriode);
         }
@@ -422,5 +430,29 @@ class PenugasanRekapExportController extends Controller
 
         $str = trim((string) $decoded);
         return ($str !== '' && strtolower($str) !== 'null') ? $str : null;
+    }
+
+    /**
+     * Ekstrak daftar ID penugasan terpilih (jika export hanya untuk baris yang dipilih).
+     *
+     * @return array<int>
+     */
+    private function extractFilterIds(Request $request): array
+    {
+        $raw = $request->input('ids');
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+
+        $items = is_array($raw) ? $raw : explode(',', (string) $raw);
+        $ids = [];
+        foreach ($items as $item) {
+            $id = (int) trim((string) $item);
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        return array_values($ids);
     }
 }

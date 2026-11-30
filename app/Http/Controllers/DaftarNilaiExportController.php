@@ -75,10 +75,14 @@ class DaftarNilaiExportController extends Controller
         $tahunPeriode = $request->filled('tahun_periode') ? (int) $request->input('tahun_periode') : null;
         $status = $request->filled('status') ? strtoupper(trim((string) $request->input('status'))) : null;
         $search = $request->filled('search') ? trim((string) $request->input('search')) : null;
+        $selectedIds = $this->extractFilterIds($request);
 
         $countQuery = DB::table('penugasans as p')
             ->leftJoin('institusis as i', 'i.id', '=', 'p.institution_id');
 
+        if (!empty($selectedIds)) {
+            $countQuery->whereIn('p.id', $selectedIds);
+        }
         if ($tahunPeriode !== null) {
             $countQuery->where('p.tahun_periode', $tahunPeriode);
         }
@@ -134,6 +138,7 @@ class DaftarNilaiExportController extends Controller
         $tahunPeriode = $request->filled('tahun_periode') ? (int) $request->input('tahun_periode') : null;
         $status = $request->filled('status') ? strtoupper(trim((string) $request->input('status'))) : null;
         $search = $request->filled('search') ? trim((string) $request->input('search')) : null;
+        $selectedIds = $this->extractFilterIds($request);
 
         // Query 1: Ambil data ringkas penugasan + institusi + reviewer (+ identitas jika mode full)
         $selectColumns = [
@@ -169,6 +174,9 @@ class DaftarNilaiExportController extends Controller
             $selectColumns[] = 'idn.jml_mahasiswa';
         }
 
+        if (!empty($selectedIds)) {
+            $query->whereIn('p.id', $selectedIds);
+        }
         if ($tahunPeriode !== null) {
             $query->where('p.tahun_periode', $tahunPeriode);
         }
@@ -408,5 +416,29 @@ class DaftarNilaiExportController extends Controller
         }
 
         return $trimmed;
+    }
+
+    /**
+     * Ekstrak daftar ID penugasan terpilih (jika export hanya untuk baris yang dipilih).
+     *
+     * @return array<int>
+     */
+    private function extractFilterIds(Request $request): array
+    {
+        $raw = $request->input('ids');
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+
+        $items = is_array($raw) ? $raw : explode(',', (string) $raw);
+        $ids = [];
+        foreach ($items as $item) {
+            $id = (int) trim((string) $item);
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        return array_values($ids);
     }
 }

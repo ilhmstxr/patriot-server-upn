@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Resources\Penugasans\Pages\ListPenugasans;
 use App\Http\Controllers\PenugasanRekapExportController;
 use App\Models\Institusi;
 use App\Models\Kategori;
@@ -14,6 +15,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 class PenugasanRekapExportTest extends TestCase
@@ -236,5 +238,48 @@ class PenugasanRekapExportTest extends TestCase
             ->getJson(route('admin.penugasan.rekap-export.chunk'))
             ->assertStatus(429)
             ->assertJsonPath('success', false);
+    }
+
+    public function test_selected_ids_post_filter_and_bulk_action_export_only_selected_rows(): void
+    {
+        $admin = $this->createAdmin();
+        $pUser1 = $this->createPeserta('pt-sel-1@example.test');
+        $pUser2 = $this->createPeserta('pt-sel-2@example.test');
+        $pUser3 = $this->createPeserta('pt-sel-3@example.test');
+
+        $inst1 = Institusi::create(['id' => (string) Str::uuid(), 'nama_institusi' => 'PT Terpilih 1', 'jenis_institusi' => 'PTN']);
+        $inst2 = Institusi::create(['id' => (string) Str::uuid(), 'nama_institusi' => 'PT Tidak Dipilih', 'jenis_institusi' => 'PTN']);
+        $inst3 = Institusi::create(['id' => (string) Str::uuid(), 'nama_institusi' => 'PT Terpilih 3', 'jenis_institusi' => 'PTS']);
+
+        $pen1 = Penugasan::create(['user_id' => $pUser1->id, 'institution_id' => $inst1->id, 'tahun_periode' => 2026, 'status' => 'SUBMITTED', 'nama_pic' => 'P1', 'no_hp_pic' => '081']);
+        $pen2 = Penugasan::create(['user_id' => $pUser2->id, 'institution_id' => $inst2->id, 'tahun_periode' => 2026, 'status' => 'SUBMITTED', 'nama_pic' => 'P2', 'no_hp_pic' => '082']);
+        $pen3 = Penugasan::create(['user_id' => $pUser3->id, 'institution_id' => $inst3->id, 'tahun_periode' => 2026, 'status' => 'SUBMITTED', 'nama_pic' => 'P3', 'no_hp_pic' => '083']);
+
+        RateLimiter::clear('penugasan-rekap-export:' . $admin->id);
+
+        $this->actingAs($admin)
+            ->postJson(route('admin.penugasan.rekap-export.meta'), ['ids' => [$pen1->id, $pen3->id]])
+            ->assertOk()
+            ->assertJsonPath('data.total', 2);
+
+        $chunkRes = $this->actingAs($admin)
+            ->postJson(route('admin.penugasan.rekap-export.chunk'), ['ids' => [$pen1->id, $pen3->id]])
+            ->assertOk()
+            ->assertJsonCount(2, 'data.items');
+
+        $returnedIds = collect($chunkRes->json('data.items'))->pluck('penugasan_id')->all();
+        $this->assertSame([$pen1->id, $pen3->id], $returnedIds);
+
+        Livewire::actingAs($admin)
+            ->test(ListPenugasans::class)
+            ->callTableBulkAction('export_rekap_gabungan_selected', [$pen1, $pen3])
+            ->assertDispatched('penugasan-rekap:start-export', function (string $event, array $params) use ($pen1, $pen3): bool {
+                return ($params['filters']['ids'] ?? []) === [$pen1->id, $pen3->id];
+            })
+            ->selectTableRecords([$pen1->id, $pen3->id])
+            ->callAction('export_rekap_gabungan')
+            ->assertDispatched('penugasan-rekap:start-export', function (string $event, array $params) use ($pen1, $pen3): bool {
+                return ($params['filters']['ids'] ?? []) === [$pen1->id, $pen3->id];
+            });
     }
 }

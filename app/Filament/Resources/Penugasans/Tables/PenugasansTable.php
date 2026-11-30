@@ -12,6 +12,7 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\SelectColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Collection as SupportCollection;
 use App\Models\Penugasan;
 use App\Models\Reviewer;
 
@@ -131,6 +132,28 @@ class PenugasansTable
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
+                    BulkAction::make('export_rekap_gabungan_selected')
+                        ->label('Export Rekap Gabungan (.xlsx)')
+                        ->icon('heroicon-o-document-chart-bar')
+                        ->color('success')
+                        ->fetchSelectedRecords(false)
+                        ->deselectRecordsAfterCompletion(false)
+                        ->action(function (SupportCollection $records, $livewire): void {
+                            $ids = $records
+                                ->map(fn ($item) => (int) (is_object($item) ? $item->getKey() : $item))
+                                ->filter(fn (int $id) => $id > 0)
+                                ->values()
+                                ->all();
+
+                            if (empty($ids)) {
+                                return;
+                            }
+
+                            $livewire->dispatch(
+                                'penugasan-rekap:start-export',
+                                filters: ['ids' => $ids],
+                            );
+                        }),
                     // Kirim ke Validasi semua yang GRADED sekaligus
                     BulkAction::make('validateAll')
                         ->label('Kirim ke Validasi')

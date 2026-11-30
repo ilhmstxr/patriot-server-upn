@@ -118,9 +118,9 @@ Route::middleware(['auth'])->group(function () {
     })->name('admin.penugasan.detail');
 
     // Chunked & Rate-Limited Data API untuk Export Rekap Gabungan Daftar Penugasan (diproses di client)
-    Route::get('/admin/api/penugasan/rekap-export-meta', [PenugasanRekapExportController::class, 'meta'])
+    Route::match(['get', 'post'], '/admin/api/penugasan/rekap-export-meta', [PenugasanRekapExportController::class, 'meta'])
         ->name('admin.penugasan.rekap-export.meta');
-    Route::get('/admin/api/penugasan/rekap-export-chunk', [PenugasanRekapExportController::class, 'chunk'])
+    Route::match(['get', 'post'], '/admin/api/penugasan/rekap-export-chunk', [PenugasanRekapExportController::class, 'chunk'])
         ->name('admin.penugasan.rekap-export.chunk');
 
     Route::get('/admin/api/penugasan/{id}', [PenugasanController::class, 'getAdminPenugasanDetail'])
@@ -131,8 +131,8 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/penugasan/{id}/resume-pdf', [PenugasanController::class, 'previewResumePdf'])->name('penugasan.resume.pdf');
 
     // Chunked & Rate-Limited Data API untuk Export Excel/CSV Daftar Nilai (diproses di client)
-    Route::get('/admin/api/daftar-nilai/export-meta', [DaftarNilaiExportController::class, 'meta'])
+    Route::match(['get', 'post'], '/admin/api/daftar-nilai/export-meta', [DaftarNilaiExportController::class, 'meta'])
         ->name('admin.daftar-nilai.export.meta');
-    Route::get('/admin/api/daftar-nilai/export-chunk', [DaftarNilaiExportController::class, 'chunk'])
+    Route::match(['get', 'post'], '/admin/api/daftar-nilai/export-chunk', [DaftarNilaiExportController::class, 'chunk'])
         ->name('admin.daftar-nilai.export.chunk');
 });

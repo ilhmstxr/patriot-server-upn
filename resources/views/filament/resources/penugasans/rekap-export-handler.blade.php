@@ -217,6 +217,7 @@
             abortController: null,
             metaUrl: @js($metaUrl),
             chunkUrl: @js($chunkUrl),
+            csrfToken: @js(csrf_token()),
 
             buildCopyableError(err) {
                 const lines = [
@@ -300,6 +301,7 @@
                         metaUrl: this.metaUrl,
                         chunkUrl: this.chunkUrl,
                         filters,
+                        csrfToken: this.csrfToken,
                         signal: this.abortController.signal,
                         onProgress: (p) => {
                             this.percent = p.percent ?? this.percent;
