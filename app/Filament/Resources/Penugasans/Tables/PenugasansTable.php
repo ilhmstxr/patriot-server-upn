@@ -10,7 +10,9 @@ use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Columns\SelectColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Illuminate\Database\Eloquent\Collection;
+use App\Models\Penugasan;
 use App\Models\Reviewer;
 
 class PenugasansTable
@@ -90,7 +92,26 @@ class PenugasansTable
                     ->placeholder('Pilih R3'),
             ])
             ->filters([
-                //
+                SelectFilter::make('tahun_periode')
+                    ->label('Tahun Periode')
+                    ->options(fn (): array => Penugasan::query()
+                        ->select('tahun_periode')
+                        ->distinct()
+                        ->orderByDesc('tahun_periode')
+                        ->pluck('tahun_periode', 'tahun_periode')
+                        ->toArray()),
+                SelectFilter::make('status')
+                    ->label('Status PT')
+                    ->options([
+                        'UNVERIFIED'  => 'UNVERIFIED',
+                        'ACTIVE'      => 'ACTIVE',
+                        'IN_PROGRESS' => 'IN_PROGRESS',
+                        'SUBMITTED'   => 'SUBMITTED',
+                        'GRADED'      => 'GRADED',
+                        'VALIDATING'  => 'VALIDATING',
+                        'FINALIZED'   => 'FINALIZED',
+                        'PUBLISHED'   => 'PUBLISHED',
+                    ]),
             ])
             ->actions([
                 Action::make('view')

@@ -6,6 +6,7 @@ use App\Http\Controllers\BeritaController;
 use App\Http\Controllers\CmsAssetController;
 use App\Http\Controllers\ComproPreviewController;
 use App\Http\Controllers\DaftarNilaiExportController;
+use App\Http\Controllers\PenugasanRekapExportController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PenugasanController;
 use App\Http\Controllers\ReviewController;
@@ -116,7 +117,15 @@ Route::middleware(['auth'])->group(function () {
         return view('reviewer.detail', ['id' => $id, 'adminReadonly' => true]);
     })->name('admin.penugasan.detail');
 
-    Route::get('/admin/api/penugasan/{id}', [PenugasanController::class, 'getAdminPenugasanDetail'])->name('admin.penugasan.api');
+    // Chunked & Rate-Limited Data API untuk Export Rekap Gabungan Daftar Penugasan (diproses di client)
+    Route::get('/admin/api/penugasan/rekap-export-meta', [PenugasanRekapExportController::class, 'meta'])
+        ->name('admin.penugasan.rekap-export.meta');
+    Route::get('/admin/api/penugasan/rekap-export-chunk', [PenugasanRekapExportController::class, 'chunk'])
+        ->name('admin.penugasan.rekap-export.chunk');
+
+    Route::get('/admin/api/penugasan/{id}', [PenugasanController::class, 'getAdminPenugasanDetail'])
+        ->whereNumber('id')
+        ->name('admin.penugasan.api');
 
     // Resume Laporan PDF Preview & Export (khusus admin)
     Route::get('/penugasan/{id}/resume-pdf', [PenugasanController::class, 'previewResumePdf'])->name('penugasan.resume.pdf');

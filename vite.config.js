@@ -9,6 +9,7 @@ export default defineConfig({
                 "resources/css/app.css",
                 "resources/js/app.js",
                 "resources/js/daftar-nilai-export.js",
+                "resources/js/penugasan-rekap-export.js",
             ],
             refresh: true,
         }),
