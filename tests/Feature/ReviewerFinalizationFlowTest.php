@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Filament\Resources\DaftarNilaiResource;
+use App\Jobs\PromoteInProgressWithSummaryJob;
 use App\Models\Institusi;
 use App\Models\Kategori;
 use App\Models\Penugasan;
@@ -12,6 +13,7 @@ use App\Models\Reviewer;
 use App\Models\User;
 use App\Services\PenugasanService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -158,5 +160,64 @@ class ReviewerFinalizationFlowTest extends TestCase
 
         $res->assertJsonPath('data.is_published', false);
         $res->assertJsonPath('data.catatan_penilaian', null);
+    }
+
+    public function test_in_progress_dengan_executive_summary_dipromosikan_ke_graded_via_antrean_fifo(): void
+    {
+        $this->simpanSkor('r1', 4);
+        $this->penugasan->forceFill([
+            'status' => 'IN_PROGRESS',
+            'catatan_penilaian' => json_encode([
+                'r1' => str_repeat('Executive summary lama sebelum aturan baru. ', 2),
+                'r2' => null,
+                'r3' => null,
+            ]),
+        ])->saveQuietly();
+
+        Queue::fake();
+
+        // Save scores pada data anomali harus memicu antrean FIFO 'penilaian' dan menolak edit (409)
+        $this->actingAs($this->rev2User, 'sanctum')
+            ->postJson("/api/penugasan/reviewer/tasks/{$this->penugasan->id}/save-scores", [
+                'scores' => [$this->soal->id => 3],
+                'notes' => [],
+            ])
+            ->assertStatus(409);
+
+        Queue::assertPushedOn('penilaian', PromoteInProgressWithSummaryJob::class, function ($job) {
+            return $job->penugasanId === $this->penugasan->id;
+        });
+    }
+
+    public function test_job_fifo_mempromosikan_in_progress_dengan_executive_summary_ke_graded(): void
+    {
+        $this->simpanSkor('r1', 4);
+        $this->penugasan->forceFill([
+            'status' => 'IN_PROGRESS',
+            'catatan_penilaian' => json_encode([
+                'r1' => str_repeat('Executive summary lama sebelum aturan baru. ', 2),
+                'r2' => null,
+                'r3' => null,
+            ]),
+        ])->saveQuietly();
+
+        PromoteInProgressWithSummaryJob::dispatchSync($this->penugasan->id);
+
+        $fresh = $this->penugasan->fresh();
+        $this->assertSame('GRADED', $fresh->status);
+        $this->assertSame('r1', app(PenugasanService::class)->resolveFinalizerKey($fresh));
+    }
+
+    public function test_in_progress_tanpa_executive_summary_tidak_berubah_menjadi_graded(): void
+    {
+        $this->simpanSkor('r1', 4);
+        $this->penugasan->forceFill([
+            'status' => 'IN_PROGRESS',
+            'catatan_penilaian' => json_encode(['r1' => null, 'r2' => '', 'r3' => null]),
+        ])->saveQuietly();
+
+        PromoteInProgressWithSummaryJob::dispatchSync($this->penugasan->id);
+
+        $this->assertSame('IN_PROGRESS', $this->penugasan->fresh()->status);
     }
 }

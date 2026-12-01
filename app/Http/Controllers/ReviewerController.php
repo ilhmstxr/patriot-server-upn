@@ -29,6 +29,20 @@ class ReviewerController extends Controller
         $this->penugasanRepository = $penugasanRepository;
     }
 
+    private function isReviewLocked($penugasan): bool
+    {
+        if (!in_array($penugasan->status, PenugasanService::REVIEWABLE_STATUSES, true)) {
+            return true;
+        }
+
+        if ($penugasan->status === 'IN_PROGRESS' && $this->penugasanService->hasExecutiveSummary($penugasan)) {
+            $this->penugasanService->dispatchPromoteInProgressWithSummary((int) $penugasan->id);
+            return true;
+        }
+
+        return false;
+    }
+
     private function getErrorCode(\Throwable $e)
     {
         $code = $e->getCode();
@@ -102,7 +116,7 @@ class ReviewerController extends Controller
             if (!$penugasan) {
                  throw new \Exception("Penugasan tidak ditemukan atau tidak dapat dinilai.", 404);
             }
-            if (!in_array($penugasan->status, PenugasanService::REVIEWABLE_STATUSES, true)) {
+            if ($this->isReviewLocked($penugasan)) {
                  return $this->errorResponse('Penilaian PT ini sudah difinalisasi, nilai tidak dapat diubah lagi.', 409, ['error_type' => 'locked']);
             }
 
@@ -231,7 +245,7 @@ class ReviewerController extends Controller
             if (!$penugasan) {
                  throw new \Exception("Penugasan tidak ditemukan atau tidak dapat difinalisasi.", 404);
             }
-            if (!in_array($penugasan->status, PenugasanService::REVIEWABLE_STATUSES, true)) {
+            if ($this->isReviewLocked($penugasan)) {
                  throw new \Exception("Finalisasi gagal: penilaian PT ini sudah difinalisasi reviewer lain.", 409);
             }
 

@@ -608,6 +608,18 @@ class PenugasanService extends BaseService
         // 2. Tarik data dari Repository
         $penugasans = $this->repository->getAssignedPenugasansByReviewer($reviewerId);
 
+        // Tangani data anomali (IN_PROGRESS tapi sudah ada executive summary) via antrean FIFO
+        $dispatchedPromotion = false;
+        foreach ($penugasans as $item) {
+            if ($item->status === 'IN_PROGRESS' && $this->hasExecutiveSummary($item)) {
+                $this->dispatchPromoteInProgressWithSummary((int) $item->id);
+                $dispatchedPromotion = true;
+            }
+        }
+        if ($dispatchedPromotion) {
+            $penugasans = $this->repository->getAssignedPenugasansByReviewer($reviewerId);
+        }
+
         // 3. (Opsional) Transformasi data jika diperlukan sebelum dikirim ke Controller
         // Misalnya menghitung statistik ringan untuk dashboard Reviewer
         $summary = [
@@ -703,6 +715,12 @@ class PenugasanService extends BaseService
 
         if (!$penugasan) {
             throw new Exception("Data penugasan tidak ditemukan atau Anda tidak memiliki hak akses.", 404);
+        }
+
+        // Jika status masih IN_PROGRESS padahal executive summary sudah terisi, promosikan ke GRADED lewat antrean FIFO
+        if ($penugasan->status === 'IN_PROGRESS' && $this->hasExecutiveSummary($penugasan)) {
+            $this->dispatchPromoteInProgressWithSummary((int) $penugasan->id);
+            $penugasan->refresh();
         }
 
         $reviewerKey = null;
@@ -1005,7 +1023,12 @@ class PenugasanService extends BaseService
         }
 
         $decoded = json_decode($raw, true);
-        if (is_array($decoded) && (array_key_exists('r1', $decoded) || array_key_exists('r2', $decoded) || array_key_exists('r3', $decoded))) {
+        if (is_array($decoded) && (
+            array_key_exists('r1', $decoded)
+            || array_key_exists('r2', $decoded)
+            || array_key_exists('r3', $decoded)
+            || array_key_exists('finalized_by', $decoded)
+        )) {
             return [
                 'r1' => !empty(trim((string) ($decoded['r1'] ?? ''))) ? trim((string) $decoded['r1']) : null,
                 'r2' => !empty(trim((string) ($decoded['r2'] ?? ''))) ? trim((string) $decoded['r2']) : null,
@@ -1032,24 +1055,175 @@ class PenugasanService extends BaseService
      * Reviewer yang klik finalisasi (r1/r2/r3). Disimpan sebagai `finalized_by` di JSON catatan_penilaian.
      * Data lama tanpa `finalized_by`: ambil reviewer pertama yang punya catatan.
      */
-    public function resolveFinalizerKey($penugasan): ?string
+    public function resolveFinalizerKey($penugasan, bool $requireSummaryText = false, ?array $catatanMap = null): ?string
     {
         $raw = $penugasan->catatan_penilaian ?? null;
+        $map = $catatanMap ?? $this->parseCatatanPenilaian($raw);
+
         if ($raw !== null && trim($raw) !== '') {
             $decoded = json_decode($raw, true);
             $key = is_array($decoded) ? ($decoded['finalized_by'] ?? null) : null;
-            if (in_array($key, ['r1', 'r2', 'r3'], true)) {
+            if (in_array($key, ['r1', 'r2', 'r3'], true) && (!$requireSummaryText || !empty($map[$key]))) {
                 return $key;
             }
         }
 
-        $map = $this->parseCatatanPenilaian($raw);
         foreach (['r1', 'r2', 'r3'] as $key) {
             if (!empty($map[$key])) {
                 return $key;
             }
         }
+
         return null;
+    }
+
+    /**
+     * Cek apakah penugasan sudah memiliki executive summary (catatan_penilaian non-kosong).
+     */
+    public function hasExecutiveSummary($penugasan): bool
+    {
+        return $this->resolveFinalizerKey($penugasan, true) !== null;
+    }
+
+    /**
+     * Cek apakah ada minimal satu skor reviewer (r1/r2/r3) pada respon penugasan.
+     */
+    public function hasAnyReviewerScore(int $penugasanId): bool
+    {
+        $answers = $this->repository->getAllAnswersByPenugasan($penugasanId);
+        foreach ($answers as $answer) {
+            $scores = $answer->skor_validasi_reviewer;
+            if (is_array($scores)) {
+                foreach (['r1', 'r2', 'r3'] as $key) {
+                    if (isset($scores[$key]) && $scores[$key] !== null && $scores[$key] !== '') {
+                        return true;
+                    }
+                }
+            } elseif ($scores !== null && $scores !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Tentukan status target yang valid untuk penugasan berstatus IN_PROGRESS:
+     * - Ada executive summary -> GRADED
+     * - Tidak ada summary, tapi ada skor reviewer -> tetap IN_PROGRESS
+     * - Tidak ada summary & belum ada skor reviewer -> SUBMITTED jika timeline tutup/terkunci, selain itu ACTIVE
+     */
+    public function determineInProgressTargetStatus($penugasan): string
+    {
+        if ($this->hasExecutiveSummary($penugasan)) {
+            return 'GRADED';
+        }
+
+        if ($this->hasAnyReviewerScore((int) $penugasan->id)) {
+            return 'IN_PROGRESS';
+        }
+
+        $timeline = \App\Models\SubmissionTimeline::where('tahun_periode', $penugasan->tahun_periode)->first();
+        if ($timeline && ($timeline->is_locked || ($timeline->closes_at && \Illuminate\Support\Carbon::now()->gt($timeline->closes_at)))) {
+            return 'SUBMITTED';
+        }
+
+        return 'ACTIVE';
+    }
+
+    private function applyGradedSummaryTransition(\App\Models\Penugasan $locked): bool
+    {
+        $catatanMap = $this->parseCatatanPenilaian($locked->catatan_penilaian);
+        $finalizerKey = $this->resolveFinalizerKey($locked, true, $catatanMap);
+        if (!$finalizerKey) {
+            return false;
+        }
+
+        $catatanMap['finalized_by'] = $finalizerKey;
+        $locked->catatan_penilaian = json_encode($catatanMap, JSON_UNESCAPED_UNICODE);
+        $locked->status = 'GRADED';
+        $locked->save();
+
+        return true;
+    }
+
+    /**
+     * Promosikan penugasan IN_PROGRESS yang sudah memiliki executive summary ke GRADED secara atomik.
+     */
+    public function promoteInProgressWithSummary(int $penugasanId): bool
+    {
+        $promoted = DB::transaction(function () use ($penugasanId) {
+            $locked = \App\Models\Penugasan::whereKey($penugasanId)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== 'IN_PROGRESS') {
+                return null;
+            }
+
+            return $this->applyGradedSummaryTransition($locked) ? $locked : null;
+        });
+
+        if (!$promoted) {
+            return false;
+        }
+
+        $this->recapAndSaveSkor($promoted);
+
+        return true;
+    }
+
+    /**
+     * Rekonsiliasi status penugasan IN_PROGRESS secara atomik sesuai kondisi data & timeline.
+     */
+    public function reconcileInProgressStatus(int $penugasanId): ?string
+    {
+        $updated = DB::transaction(function () use ($penugasanId) {
+            $locked = \App\Models\Penugasan::whereKey($penugasanId)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== 'IN_PROGRESS') {
+                return null;
+            }
+
+            $targetStatus = $this->determineInProgressTargetStatus($locked);
+            if ($targetStatus === 'IN_PROGRESS') {
+                return null;
+            }
+
+            if ($targetStatus === 'GRADED') {
+                return $this->applyGradedSummaryTransition($locked) ? $locked : null;
+            }
+
+            $locked->status = $targetStatus;
+            $locked->save();
+
+            return $locked;
+        });
+
+        if (!$updated) {
+            return null;
+        }
+
+        if ($updated->status === 'GRADED') {
+            $this->recapAndSaveSkor($updated);
+        }
+
+        return $updated->status;
+    }
+
+    public function hasPendingPromoteJob(int $penugasanId): bool
+    {
+        return $this->hasPendingQueueJob($penugasanId, 'PromoteInProgressWithSummaryJob');
+    }
+
+    public function dispatchPromoteInProgressWithSummary(int $penugasanId): void
+    {
+        if (!$this->hasPendingPromoteJob($penugasanId)) {
+            \App\Jobs\PromoteInProgressWithSummaryJob::dispatch($penugasanId);
+        }
+    }
+
+    public function dispatchReconcileInProgressStatus(int $penugasanId): void
+    {
+        if (!$this->hasPendingQueueJob($penugasanId, 'ReconcileInProgressStatusJob')) {
+            \App\Jobs\ReconcileInProgressStatusJob::dispatch($penugasanId);
+        }
     }
 
     /**
@@ -1221,6 +1395,10 @@ class PenugasanService extends BaseService
 
     public function saveReviewerScores($penugasan, string $reviewerKey, array $scores, array $notes)
     {
+        if ($this->promoteInProgressWithSummary((int) $penugasan->id)) {
+            throw new Exception("Penilaian PT ini sudah difinalisasi, nilai tidak dapat diubah lagi.", 409);
+        }
+
         return DB::transaction(function () use ($penugasan, $reviewerKey, $scores, $notes) {
             // Kunci baris penugasan agar tidak balapan dengan finalisasi reviewer lain
             $locked = \App\Models\Penugasan::whereKey($penugasan->id)->lockForUpdate()->first();
@@ -1295,20 +1473,26 @@ class PenugasanService extends BaseService
         return $this->saveReviewerScores($penugasan, $reviewerKey, $scores, $notes);
     }
 
-    public function hasPendingReviewerJobs(int $penugasanId): bool
+    private function hasPendingQueueJob(int $penugasanId, ?string $jobClassFragment = null): bool
     {
         try {
-            return DB::table('jobs')
-                ->where('queue', 'penilaian')
-                ->where(function ($query) use ($penugasanId) {
-                    // Laravel DatabaseQueue menyimpan command sebagai PHP serialize di dalam JSON payload
-                    $query->where('payload', 'like', '%penugasanId\";i:' . $penugasanId . ';%')
-                        ->orWhere('payload', 'like', '%"penugasanId":' . $penugasanId . '%');
-                })
-                ->exists();
+            $query = DB::table('jobs')->where('queue', 'penilaian');
+            if ($jobClassFragment !== null) {
+                $query->where('payload', 'like', '%' . $jobClassFragment . '%');
+            }
+            return $query->where(function ($q) use ($penugasanId) {
+                // Laravel DatabaseQueue menyimpan command sebagai PHP serialize di dalam JSON payload
+                $q->where('payload', 'like', '%penugasanId\";i:' . $penugasanId . ';%')
+                    ->orWhere('payload', 'like', '%"penugasanId":' . $penugasanId . '%');
+            })->exists();
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    public function hasPendingReviewerJobs(int $penugasanId): bool
+    {
+        return $this->hasPendingQueueJob($penugasanId);
     }
 
     public function countValidReviewerScoresForReviewer(int $penugasanId, string $reviewerKey): int
@@ -1341,6 +1525,10 @@ class PenugasanService extends BaseService
 
     public function finalizeReview($penugasan, string $reviewerKey, ?string $catatanPenilaian = null)
     {
+        if ($this->promoteInProgressWithSummary((int) $penugasan->id)) {
+            throw new Exception("Finalisasi gagal: penilaian PT ini sudah difinalisasi reviewer lain.", 409);
+        }
+
         // Cek semua pertanyaan sudah ada skor dari reviewer ini
         $totalPertanyaan = $this->pertanyaanRepository->countTotalMandatoryQuestions();
         $totalDinilai = $this->countValidReviewerScoresForReviewer($penugasan->id, $reviewerKey);
