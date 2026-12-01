@@ -29,4 +29,13 @@ class ReviewerFinalizationValidationTest extends TestCase
         // Harus ada logic scroll ke pertanyaan yang belum diisi
         $this->assertStringContainsString('scrollIntoView', $content);
     }
+
+    public function test_executive_summary_card_hidden_before_finalization(): void
+    {
+        $response = $this->get('/reviewer/peserta/1');
+
+        $content = $response->getContent();
+        $this->assertStringContainsString("!adminReadonly && ['GRADED', 'FINALIZED', 'PUBLISHED'].includes(Penugasan.status)", $content);
+        $this->assertStringContainsString("adminReadonly && ['GRADED', 'FINALIZED', 'PUBLISHED'].includes(Penugasan.status)", $content);
+    }
 }

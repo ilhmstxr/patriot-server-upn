@@ -2250,8 +2250,8 @@
                             </template>
                         </div>
 
-                        {{-- Catatan Penilaian (Executive Summary) Hasil Card --}}
-                        <template x-if="!adminReadonly">
+                        {{-- Catatan Penilaian (Executive Summary) Hasil Card (tampil setelah finalisasi / GRADED+) --}}
+                        <template x-if="!adminReadonly && ['GRADED', 'FINALIZED', 'PUBLISHED'].includes(Penugasan.status)">
                             <div class="bg-white border border-[#e0e0e0] rounded-xl p-6 shadow-sm">
                                 <div class="flex items-center gap-3 pb-3 border-b border-slate-100 mb-3">
                                     <div class="w-9 h-9 rounded-lg bg-emerald-50 text-[#1b5e20] flex items-center justify-center shrink-0 border border-emerald-100">
@@ -2272,7 +2272,7 @@
                         </template>
 
                         {{-- Admin Mode: Catatan Penilaian (Executive Summary) Reviewer 1 & 2 --}}
-                        <template x-if="adminReadonly">
+                        <template x-if="adminReadonly && ['GRADED', 'FINALIZED', 'PUBLISHED'].includes(Penugasan.status)">
                             <div class="bg-white border border-[#e0e0e0] rounded-xl p-6 shadow-sm">
                                 <div class="flex items-center gap-3 pb-4 border-b border-slate-100 mb-4">
                                     <div class="w-9 h-9 rounded-lg bg-emerald-50 text-[#1b5e20] flex items-center justify-center shrink-0 border border-emerald-100">
