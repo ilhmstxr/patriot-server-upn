@@ -44,6 +44,26 @@ class PenugasanService extends BaseService
      */
     public const REVIEWABLE_STATUSES = ['SUBMITTED', 'IN_PROGRESS'];
 
+    public const VALID_STATUSES = [
+        'UNVERIFIED',
+        'ACTIVE',
+        'IN_PROGRESS',
+        'SUBMITTED',
+        'GRADED',
+        'FINALIZED',
+        'PUBLISHED',
+    ];
+
+    public const STATUS_LABELS = [
+        'UNVERIFIED'  => 'UNVERIFIED (Belum Verifikasi)',
+        'ACTIVE'      => 'ACTIVE (Peserta Mengisi)',
+        'SUBMITTED'   => 'SUBMITTED (Menunggu Review)',
+        'IN_PROGRESS' => 'IN_PROGRESS (Sedang Dinilai Reviewer)',
+        'GRADED'      => 'GRADED (Selesai Dinilai Reviewer)',
+        'FINALIZED'   => 'FINALIZED (Nilai Final Ditetapkan)',
+        'PUBLISHED'   => 'PUBLISHED (Diumumkan)',
+    ];
+
     /**
      * Soal isian yang nilainya diturunkan dari profil institusi.
      * calculated_percentage = raw_input / jumlah pembagi * 100.
@@ -1090,7 +1110,10 @@ class PenugasanService extends BaseService
      */
     public function hasAnyReviewerScore(int $penugasanId): bool
     {
-        $answers = $this->repository->getAllAnswersByPenugasan($penugasanId);
+        $answers = ResponPenugasan::where('penugasan_id', $penugasanId)
+            ->whereNotNull('skor_validasi_reviewer')
+            ->get(['skor_validasi_reviewer']);
+
         foreach ($answers as $answer) {
             $scores = $answer->skor_validasi_reviewer;
             if (is_array($scores)) {
@@ -1224,6 +1247,333 @@ class PenugasanService extends BaseService
         if (!$this->hasPendingQueueJob($penugasanId, 'ReconcileInProgressStatusJob')) {
             \App\Jobs\ReconcileInProgressStatusJob::dispatch($penugasanId);
         }
+    }
+
+    /**
+     * Daftar opsi status yang valid dipilih pada UI admin sesuai SubmissionTimeline & aturan per status.
+     *
+     * @param  bool  $includeCurrent  Sertakan status record saat ini (mis. untuk form Edit Penugasan).
+     * @param  array<int, string>|null  $onlyStatuses  Batasi kandidat status (mis. hanya status rollback).
+     * @return array<string, string>
+     */
+    public function getAllowedStatusOptions(\App\Models\Penugasan $penugasan, bool $includeCurrent = false, ?array $onlyStatuses = null): array
+    {
+        $timeline = \App\Models\SubmissionTimeline::where('tahun_periode', $penugasan->tahun_periode)->first();
+        $now = \Illuminate\Support\Carbon::now();
+        $hasReviewerScore = $this->hasAnyReviewerScore((int) $penugasan->id);
+        $hasSummary = $this->hasExecutiveSummary($penugasan);
+
+        $candidates = $onlyStatuses ?? array_keys(self::STATUS_LABELS);
+        $options = [];
+
+        if ($includeCurrent && !array_key_exists($penugasan->status, self::STATUS_LABELS)) {
+            $options[$penugasan->status] = $penugasan->status;
+        }
+
+        foreach ($candidates as $status) {
+            if (!isset(self::STATUS_LABELS[$status])) {
+                continue;
+            }
+
+            if ($status === $penugasan->status) {
+                if ($includeCurrent) {
+                    $options[$status] = self::STATUS_LABELS[$status];
+                }
+                continue;
+            }
+
+            if ($this->getStatusChangeRejectionReason($penugasan, $status, $timeline, $now, $hasReviewerScore, $hasSummary, true) === null) {
+                $options[$status] = self::STATUS_LABELS[$status];
+            }
+        }
+
+        return $options;
+    }
+
+    /**
+     * Opsi status awal yang diizinkan saat membuat penugasan baru sesuai SubmissionTimeline.
+     *
+     * @return array<string, string>
+     */
+    public function getAllowedCreateStatusOptions(int|string|null $tahunPeriode = null): array
+    {
+        $tahun = $tahunPeriode ?? date('Y');
+        $timeline = \App\Models\SubmissionTimeline::where('tahun_periode', $tahun)->first();
+        $now = \Illuminate\Support\Carbon::now();
+
+        if ($timeline && $timeline->results_published_at && $now->gte($timeline->results_published_at)) {
+            return [];
+        }
+
+        if ($timeline && $timeline->opens_at && $now->lt($timeline->opens_at)) {
+            return ['UNVERIFIED' => self::STATUS_LABELS['UNVERIFIED']];
+        }
+
+        if ($timeline && ($timeline->is_locked || ($timeline->closes_at && $now->gt($timeline->closes_at)))) {
+            return ['SUBMITTED' => self::STATUS_LABELS['SUBMITTED']];
+        }
+
+        return [
+            'UNVERIFIED' => self::STATUS_LABELS['UNVERIFIED'],
+            'ACTIVE'     => self::STATUS_LABELS['ACTIVE'],
+            'SUBMITTED'  => self::STATUS_LABELS['SUBMITTED'],
+        ];
+    }
+
+    /**
+     * Ringkasan info fase SubmissionTimeline untuk membantu admin memahami opsi status yang tersedia.
+     */
+    public function getTimelineStatusHelperText(int|string $tahunPeriode, ?\App\Models\Penugasan $penugasan = null): string
+    {
+        $timeline = \App\Models\SubmissionTimeline::where('tahun_periode', $tahunPeriode)->first();
+        $now = \Illuminate\Support\Carbon::now();
+        $format = fn ($dt) => $dt ? $dt->translatedFormat('d M Y H:i') : null;
+
+        if (!$timeline) {
+            $base = "Periode {$tahunPeriode}: belum ada Submission Timeline. Hanya status yang sesuai aturan data yang ditampilkan.";
+        } elseif ($timeline->results_published_at && $now->gte($timeline->results_published_at)) {
+            $base = "Periode {$tahunPeriode}: sudah melewati jadwal pengumuman ({$format($timeline->results_published_at)}). Status sebelum GRADED tidak dapat dipilih; mundurkan jadwal pengumuman di Submission Timeline jika perlu rollback.";
+        } elseif ($timeline->is_locked) {
+            $base = "Periode {$tahunPeriode}: pengisian dikunci admin. Status UNVERIFIED & ACTIVE tidak dapat dipilih.";
+        } elseif ($timeline->opens_at && $now->lt($timeline->opens_at)) {
+            $base = "Periode {$tahunPeriode}: belum dibuka (mulai {$format($timeline->opens_at)}).";
+        } elseif ($timeline->closes_at && $now->gt($timeline->closes_at)) {
+            $pub = $format($timeline->results_published_at);
+            $base = "Periode {$tahunPeriode}: masa pengisian sudah ditutup ({$format($timeline->closes_at)}). Status UNVERIFIED & ACTIVE tidak tersedia"
+                . ($pub ? "; PUBLISHED baru tersedia mulai {$pub}." : '.');
+        } else {
+            $close = $format($timeline->closes_at);
+            $pub = $format($timeline->results_published_at);
+            $base = "Periode {$tahunPeriode}: masa pengisian terbuka"
+                . ($close ? " s.d. {$close}" : '')
+                . ($pub ? "; PUBLISHED baru tersedia mulai {$pub}." : '.');
+        }
+
+        if ($penugasan && in_array($penugasan->status, ['GRADED', 'FINALIZED', 'PUBLISHED'], true)) {
+            $base .= ' Mengembalikan ke SUBMITTED/IN_PROGRESS akan mereset Executive Summary & penanda finalisasi.';
+        }
+
+        return $base;
+    }
+
+    /**
+     * Mengembalikan alasan penolakan jika transisi status melanggar SubmissionTimeline atau aturan per status,
+     * atau null jika transisi diizinkan. Menjadi single source of truth untuk UI dropdown dan backend.
+     */
+    public function getStatusChangeRejectionReason(
+        \App\Models\Penugasan $penugasan,
+        string $targetStatus,
+        ?\App\Models\SubmissionTimeline $timeline = null,
+        ?\Illuminate\Support\Carbon $now = null,
+        ?bool $hasReviewerScore = null,
+        ?bool $hasSummary = null,
+        bool $timelineLoaded = false
+    ): ?string {
+        if (!in_array($targetStatus, self::VALID_STATUSES, true)) {
+            return "Status '{$targetStatus}' tidak valid.";
+        }
+
+        $currentStatus = $penugasan->status;
+        if ($currentStatus === $targetStatus) {
+            return null;
+        }
+
+        if ($timeline === null && !$timelineLoaded) {
+            $timeline = \App\Models\SubmissionTimeline::where('tahun_periode', $penugasan->tahun_periode)->first();
+        }
+        $now = $now ?? \Illuminate\Support\Carbon::now();
+        $hasReviewerScore = $hasReviewerScore ?? $this->hasAnyReviewerScore((int) $penugasan->id);
+        $hasSummary = $hasSummary ?? $this->hasExecutiveSummary($penugasan);
+
+        $isBeforeOpen = $timeline && $timeline->opens_at && $now->lt($timeline->opens_at);
+        $isLocked = $timeline && (bool) $timeline->is_locked;
+        $isAfterClose = $timeline && $timeline->closes_at && $now->gt($timeline->closes_at);
+        $isSubmissionOpen = !$isLocked && !$isBeforeOpen && !$isAfterClose;
+        $isResultsPublished = $timeline && $timeline->results_published_at && $now->gte($timeline->results_published_at);
+
+        if ($targetStatus === 'UNVERIFIED') {
+            if ($isResultsPublished) {
+                return "Tidak dapat mengubah status ke UNVERIFIED karena jadwal pengumuman hasil (results_published_at) pada Submission Timeline sudah terlewati.";
+            }
+            if (!$isSubmissionOpen) {
+                return "Tidak dapat mengubah status ke UNVERIFIED karena masa pendaftaran/pengisian pada Submission Timeline sedang tidak terbuka.";
+            }
+            if ($currentStatus !== 'ACTIVE') {
+                return "Status UNVERIFIED hanya dapat dikembalikan dari ACTIVE sebelum peserta submit atau dinilai.";
+            }
+            if ($hasReviewerScore || $hasSummary) {
+                return "Tidak dapat mengembalikan ke UNVERIFIED karena sudah terdapat data penilaian reviewer.";
+            }
+            return null;
+        }
+
+        if ($targetStatus === 'ACTIVE') {
+            if ($isResultsPublished) {
+                return "Tidak dapat mengubah status ke ACTIVE karena jadwal pengumuman hasil (results_published_at) pada Submission Timeline sudah terlewati.";
+            }
+            if (!$isSubmissionOpen) {
+                if ($isLocked) {
+                    $reason = $timeline->note
+                        ? 'Submission dikunci oleh admin: ' . $timeline->note
+                        : 'Submission saat ini dikunci oleh admin.';
+                } elseif ($isBeforeOpen) {
+                    $reason = 'Submission belum dibuka. Akan dibuka pada ' . $timeline->opens_at->translatedFormat('d M Y H:i') . '.';
+                } else {
+                    $reason = 'Submission sudah ditutup pada ' . $timeline->closes_at->translatedFormat('d M Y H:i') . '.';
+                }
+
+                return "Tidak dapat mengubah status ke ACTIVE: {$reason}";
+            }
+            if (!in_array($currentStatus, ['UNVERIFIED', 'SUBMITTED'], true)) {
+                return "Status ACTIVE hanya dapat diubah dari UNVERIFIED atau dikembalikan dari SUBMITTED sebelum dinilai reviewer.";
+            }
+            if ($hasReviewerScore || $hasSummary) {
+                return "Tidak dapat mengembalikan ke ACTIVE karena sudah terdapat skor atau catatan penilaian reviewer.";
+            }
+            return null;
+        }
+
+        if ($targetStatus === 'SUBMITTED') {
+            if ($isBeforeOpen) {
+                return "Tidak dapat mengubah status ke SUBMITTED karena periode {$penugasan->tahun_periode} belum dibuka sesuai Submission Timeline.";
+            }
+            if ($isResultsPublished) {
+                return "Tidak dapat mengembalikan status ke SUBMITTED karena jadwal pengumuman hasil (results_published_at) pada Submission Timeline sudah terlewati. Mundurkan jadwal pengumuman terlebih dahulu jika perlu.";
+            }
+            if ($currentStatus === 'UNVERIFIED') {
+                return "Tidak dapat langsung mengubah dari UNVERIFIED ke SUBMITTED. Peserta harus menyelesaikan verifikasi awal (ACTIVE) terlebih dahulu.";
+            }
+            if ($hasReviewerScore) {
+                return "Tidak dapat mengubah status ke SUBMITTED karena reviewer sudah mengisi skor indikator. Gunakan status IN_PROGRESS agar sesuai aturan.";
+            }
+            return null;
+        }
+
+        if ($targetStatus === 'IN_PROGRESS') {
+            if ($isBeforeOpen) {
+                return "Tidak dapat mengubah status ke IN_PROGRESS karena periode {$penugasan->tahun_periode} belum dibuka sesuai Submission Timeline.";
+            }
+            if ($isResultsPublished) {
+                return "Tidak dapat mengembalikan status ke IN_PROGRESS karena jadwal pengumuman hasil (results_published_at) pada Submission Timeline sudah terlewati. Mundurkan jadwal pengumuman terlebih dahulu jika perlu.";
+            }
+            if (in_array($currentStatus, ['UNVERIFIED', 'ACTIVE'], true)) {
+                return "Tidak dapat langsung mengubah dari {$currentStatus} ke IN_PROGRESS. Status harus SUBMITTED terlebih dahulu sebelum dinilai reviewer.";
+            }
+            if (!$hasReviewerScore) {
+                return "Tidak dapat mengubah status ke IN_PROGRESS karena belum ada skor reviewer yang terisi. Gunakan status SUBMITTED agar tidak menjadi anomali.";
+            }
+            return null;
+        }
+
+        if ($targetStatus === 'GRADED') {
+            if ($isBeforeOpen) {
+                return "Tidak dapat mengubah status ke GRADED karena periode {$penugasan->tahun_periode} belum dibuka sesuai Submission Timeline.";
+            }
+            if ($currentStatus === 'PUBLISHED' && $isResultsPublished) {
+                return "Tidak dapat mengembalikan dari PUBLISHED ke GRADED karena jadwal pengumuman hasil (results_published_at) pada Submission Timeline sudah terlewati.";
+            }
+            if (in_array($currentStatus, ['UNVERIFIED', 'ACTIVE'], true)) {
+                return "Tidak dapat langsung mengubah dari {$currentStatus} ke GRADED. Penugasan harus melalui tahap submit dan penilaian reviewer.";
+            }
+            if (in_array($currentStatus, ['SUBMITTED', 'IN_PROGRESS'], true) && !$hasSummary) {
+                return "Tidak dapat mengubah status ke GRADED karena Executive Summary (catatan penilaian) belum diisi oleh reviewer.";
+            }
+            return null;
+        }
+
+        if ($targetStatus === 'FINALIZED') {
+            if ($isBeforeOpen) {
+                return "Tidak dapat mengubah status ke FINALIZED karena periode {$penugasan->tahun_periode} belum dibuka sesuai Submission Timeline.";
+            }
+            if ($currentStatus === 'PUBLISHED' && $isResultsPublished) {
+                return "Tidak dapat mengembalikan dari PUBLISHED ke FINALIZED karena jadwal pengumuman hasil (results_published_at) pada Submission Timeline sudah terlewati.";
+            }
+            if (!in_array($currentStatus, ['GRADED', 'PUBLISHED'], true)) {
+                return "Tidak dapat mengubah status ke FINALIZED langsung dari {$currentStatus}. Status harus GRADED terlebih dahulu.";
+            }
+            if ((float) $penugasan->total_skor_akhir <= 0) {
+                return "Tidak dapat mengubah status ke FINALIZED karena Nilai Final (total_skor_akhir) masih kosong / 0.";
+            }
+            return null;
+        }
+
+        if ($targetStatus === 'PUBLISHED') {
+            if ($currentStatus !== 'FINALIZED') {
+                return "Tidak dapat mempublikasikan langsung dari {$currentStatus}. Status harus FINALIZED terlebih dahulu.";
+            }
+            if ($timeline && $timeline->results_published_at && $now->lt($timeline->results_published_at)) {
+                return "Belum dapat mengubah status ke PUBLISHED karena jadwal publikasi hasil pada Submission Timeline baru dimulai pada "
+                    . $timeline->results_published_at->translatedFormat('d M Y H:i') . ".";
+            }
+            return null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Ubah status penugasan oleh Admin dengan validasi SubmissionTimeline & pembersihan data agar tidak anomali.
+     */
+    public function changeStatusSafely(int $penugasanId, string $targetStatus, bool $resetExecutiveSummary = true): \App\Models\Penugasan
+    {
+        if (!in_array($targetStatus, self::VALID_STATUSES, true)) {
+            throw new Exception("Status '{$targetStatus}' tidak valid.", 422);
+        }
+
+        if ($this->hasPendingReviewerJobs($penugasanId)) {
+            throw new Exception("Masih ada antrean penyimpanan skor reviewer untuk PT ini. Tunggu beberapa saat sebelum mengubah status.", 409);
+        }
+
+        $promotedToGraded = false;
+
+        $updated = DB::transaction(function () use ($penugasanId, $targetStatus, $resetExecutiveSummary, &$promotedToGraded) {
+            $locked = \App\Models\Penugasan::whereKey($penugasanId)->lockForUpdate()->first();
+            if (!$locked) {
+                throw new Exception("Data penugasan tidak ditemukan.", 404);
+            }
+
+            $currentStatus = $locked->status;
+            if ($currentStatus === $targetStatus) {
+                return $locked;
+            }
+
+            $timeline = \App\Models\SubmissionTimeline::where('tahun_periode', $locked->tahun_periode)->first();
+            $rejection = $this->getStatusChangeRejectionReason(
+                $locked,
+                $targetStatus,
+                $timeline,
+                \Illuminate\Support\Carbon::now(),
+                null,
+                null,
+                true
+            );
+            if ($rejection !== null) {
+                throw new Exception($rejection, 422);
+            }
+
+            if (in_array($targetStatus, ['UNVERIFIED', 'ACTIVE', 'SUBMITTED', 'IN_PROGRESS'], true) && $resetExecutiveSummary) {
+                // Bersihkan executive summary & finalized_by agar tidak dianggap anomali dan langsung dipromosikan lagi ke GRADED
+                $locked->catatan_penilaian = null;
+            }
+
+            if ($targetStatus === 'GRADED' && in_array($currentStatus, ['SUBMITTED', 'IN_PROGRESS'], true)) {
+                if (!$this->applyGradedSummaryTransition($locked)) {
+                    throw new Exception("Tidak dapat mengubah status ke GRADED karena Executive Summary (catatan penilaian) belum diisi oleh reviewer.", 422);
+                }
+                $promotedToGraded = true;
+            } else {
+                $locked->status = $targetStatus;
+                $locked->saveQuietly();
+            }
+
+            return $locked;
+        });
+
+        if ($promotedToGraded) {
+            $this->recapAndSaveSkor($updated);
+        }
+
+        return $updated->refresh();
     }
 
     /**

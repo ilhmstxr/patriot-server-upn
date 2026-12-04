@@ -5,6 +5,8 @@ namespace App\Filament\Resources\Penugasans\Tables;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
+use Filament\Forms\Components\Select;
+use Filament\Notifications\Notification;
 use Filament\Tables\Table;
 use Filament\Actions\Action;
 use Filament\Actions\BulkAction;
@@ -14,6 +16,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Illuminate\Support\Collection as SupportCollection;
 use App\Models\Penugasan;
 use App\Models\Reviewer;
+use App\Services\PenugasanService;
 
 class PenugasansTable
 {
@@ -111,22 +114,8 @@ class PenugasansTable
                         'PUBLISHED'   => 'PUBLISHED',
                     ]),
             ])
-            ->actions([
-                Action::make('view')
-                    ->label('View')
-                    ->icon('heroicon-o-eye')
-                    ->url(fn ($record) => '/admin/penugasan-detail/' . $record->id)
-                    ->openUrlInNewTab(),
-                EditAction::make(),
-            ])
-            ->recordActions([
-                Action::make('view')
-                    ->label('View')
-                    ->icon('heroicon-o-eye')
-                    ->url(fn ($record) => '/admin/penugasan-detail/' . $record->id)
-                    ->openUrlInNewTab(),
-                EditAction::make(),
-            ])
+            ->actions(static::makeRowActions())
+            ->recordActions(static::makeRowActions())
             ->toolbarActions([
                 BulkActionGroup::make([
                     BulkAction::make('export_rekap_gabungan_selected')
@@ -154,5 +143,59 @@ class PenugasansTable
                     DeleteBulkAction::make(),
                 ]),
             ]);
+    }
+
+    private static function makeRowActions(): array
+    {
+        return [
+            Action::make('view')
+                ->label('View')
+                ->icon('heroicon-o-eye')
+                ->url(fn ($record) => '/admin/penugasan-detail/' . $record->id)
+                ->openUrlInNewTab(),
+            Action::make('ubah_status')
+                ->label('Ubah Status')
+                ->icon('heroicon-o-arrow-path')
+                ->color('warning')
+                ->visible(fn (Penugasan $record): bool => !empty(app(PenugasanService::class)->getAllowedStatusOptions($record)))
+                ->modalHeading('Ubah Status Penugasan')
+                ->modalDescription(fn (Penugasan $record): string => app(PenugasanService::class)->getTimelineStatusHelperText($record->tahun_periode, $record))
+                ->form([
+                    Select::make('status')
+                        ->label('Status Baru')
+                        ->options(fn (Penugasan $record): array => app(PenugasanService::class)->getAllowedStatusOptions($record))
+                        ->default(function (Penugasan $record): ?string {
+                            $options = app(PenugasanService::class)->getAllowedStatusOptions($record);
+                            if (in_array($record->status, ['GRADED', 'FINALIZED', 'PUBLISHED'], true)) {
+                                foreach (['IN_PROGRESS', 'SUBMITTED', 'GRADED'] as $preferred) {
+                                    if (isset($options[$preferred])) {
+                                        return $preferred;
+                                    }
+                                }
+                            }
+
+                            return array_key_first($options);
+                        })
+                        ->selectablePlaceholder(false)
+                        ->required(),
+                ])
+                ->action(function (Penugasan $record, array $data): void {
+                    try {
+                        $updated = app(PenugasanService::class)->changeStatusSafely($record->id, $data['status']);
+
+                        Notification::make()
+                            ->title("Status berhasil diubah menjadi {$updated->status}")
+                            ->success()
+                            ->send();
+                    } catch (\Throwable $e) {
+                        Notification::make()
+                            ->title('Perubahan status ditolak')
+                            ->body($e->getMessage())
+                            ->danger()
+                            ->send();
+                    }
+                }),
+            EditAction::make(),
+        ];
     }
 }

@@ -2,6 +2,8 @@
 
 namespace App\Filament\Resources\Penugasans\Schemas;
 
+use App\Models\Penugasan;
+use App\Services\PenugasanService;
 use Filament\Schemas\Components\Section;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
@@ -45,15 +47,15 @@ class PenugasanForm
                             ->searchable()
                             ->placeholder('Pilih Reviewer 3'),
                         Select::make('status')
-                            ->options([
-                                'UNVERIFIED' => 'Unverified',
-                                'ACTIVE' => 'Active',
-                                'IN_PROGRESS' => 'In Progress',
-                                'SUBMITTED' => 'Submitted',
-                                'GRADED' => 'Graded',
-                                'FINALIZED' => 'Finalized',
-                                'PUBLISHED' => 'Published',
-                            ])
+                            ->options(fn (?Penugasan $record): array => $record
+                                ? app(PenugasanService::class)->getAllowedStatusOptions($record, true)
+                                : app(PenugasanService::class)->getAllowedCreateStatusOptions())
+                            ->disabled(fn (?Penugasan $record): bool => $record !== null
+                                ? empty(app(PenugasanService::class)->getAllowedStatusOptions($record, false))
+                                : empty(app(PenugasanService::class)->getAllowedCreateStatusOptions()))
+                            ->dehydrated(true)
+                            ->selectablePlaceholder(false)
+                            ->helperText(fn (?Penugasan $record): string => app(PenugasanService::class)->getTimelineStatusHelperText($record?->tahun_periode ?? date('Y'), $record))
                             ->required(),
                     ])->columns(2),
 

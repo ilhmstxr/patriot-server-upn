@@ -4,7 +4,9 @@ namespace App\Filament\Resources;
 
 use App\Filament\Resources\DaftarNilais\Pages\ListDaftarNilais;
 use App\Models\Penugasan;
+use App\Services\PenugasanService;
 use BackedEnum;
+use Filament\Forms\Components\Select;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
@@ -185,6 +187,51 @@ class DaftarNilaiResource extends Resource
                         . number_format((float) $record->total_skor_akhir, 2)
                         . ' akan ditetapkan dan status berubah menjadi FINALIZED. Nilai tampil ke peserta setelah timeline pengumuman.')
                     ->action(fn (Penugasan $record) => static::tetapkanNilaiFinal(collect([$record]))),
+                Action::make('kembalikan_penilaian')
+                    ->label('Kembalikan Penilaian')
+                    ->icon('heroicon-o-arrow-uturn-left')
+                    ->color('danger')
+                    ->visible(fn (Penugasan $record): bool => in_array($record->status, ['GRADED', 'FINALIZED', 'PUBLISHED'], true)
+                        && !empty(app(PenugasanService::class)->getAllowedStatusOptions($record, false, ['GRADED', 'IN_PROGRESS', 'SUBMITTED'])))
+                    ->modalHeading('Kembalikan Status Penilaian?')
+                    ->modalDescription(fn (Penugasan $record): string => app(PenugasanService::class)->getTimelineStatusHelperText($record->tahun_periode, $record))
+                    ->form([
+                        Select::make('status')
+                            ->label('Kembalikan Ke Status')
+                            ->options(fn (Penugasan $record): array => app(PenugasanService::class)->getAllowedStatusOptions($record, false, ['GRADED', 'IN_PROGRESS', 'SUBMITTED']))
+                            ->default(function (Penugasan $record): ?string {
+                                $options = app(PenugasanService::class)->getAllowedStatusOptions($record, false, ['GRADED', 'IN_PROGRESS', 'SUBMITTED']);
+                                $order = $record->status === 'GRADED'
+                                    ? ['IN_PROGRESS', 'SUBMITTED']
+                                    : ['GRADED', 'IN_PROGRESS', 'SUBMITTED'];
+
+                                foreach ($order as $preferred) {
+                                    if (isset($options[$preferred])) {
+                                        return $preferred;
+                                    }
+                                }
+
+                                return array_key_first($options);
+                            })
+                            ->selectablePlaceholder(false)
+                            ->required(),
+                    ])
+                    ->action(function (Penugasan $record, array $data): void {
+                        try {
+                            $updated = app(PenugasanService::class)->changeStatusSafely($record->id, $data['status']);
+
+                            Notification::make()
+                                ->title("Status dikembalikan ke {$updated->status}")
+                                ->success()
+                                ->send();
+                        } catch (\Throwable $e) {
+                            Notification::make()
+                                ->title('Gagal mengembalikan status')
+                                ->body($e->getMessage())
+                                ->danger()
+                                ->send();
+                        }
+                    }),
                 Action::make('detail_nilai')
                     ->label('Detail')
                     ->icon('heroicon-o-information-circle')

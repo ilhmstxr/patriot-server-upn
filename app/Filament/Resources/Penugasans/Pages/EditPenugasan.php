@@ -6,6 +6,7 @@ use App\DTO\PenugasanDTO\PenugasanDTO;
 use App\Filament\Resources\Penugasans\PenugasanResource;
 use App\Services\PenugasanService;
 use Filament\Actions\DeleteAction;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
 
@@ -77,9 +78,26 @@ class EditPenugasan extends EditRecord
                 }
             }
 
-            // 4. Update Penugasan DTO
+            // 4. Validasi perubahan status terhadap Submission Timeline & reset executive summary bila rollback
+            $penugasanService = app(PenugasanService::class);
+            if (isset($data['status']) && $data['status'] !== $record->status) {
+                try {
+                    $penugasanService->changeStatusSafely((int) $record->getKey(), $data['status']);
+                    $record->refresh();
+                } catch (\Throwable $e) {
+                    Notification::make()
+                        ->title('Perubahan status ditolak')
+                        ->body($e->getMessage())
+                        ->danger()
+                        ->send();
+
+                    $this->halt();
+                }
+            }
+
+            // 5. Update Penugasan DTO
             $dto = new PenugasanDTO(array_merge($record->toArray(), $data));
-            app(PenugasanService::class)->update($record->getKey(), $dto);
+            $penugasanService->update($record->getKey(), $dto);
 
             return $record->refresh();
         });
